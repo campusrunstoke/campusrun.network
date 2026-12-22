@@ -3,6 +3,7 @@ import Link from "next/link";
 import { requireAdmin } from "@/lib/auth/session";
 import { campaignHeadlines } from "@/lib/wallet/stats";
 import { walletConfigured } from "@/lib/wallet/config";
+import { CERT_WARN_DAYS, signerCertInfo } from "@/lib/wallet/cert";
 import AdminShell from "../AdminShell";
 import NewWalletCampaignForm from "./NewWalletCampaignForm";
 
@@ -16,6 +17,8 @@ export default async function WalletPage({ searchParams }: { searchParams: Promi
   const rows = await campaignHeadlines();
   // Arriving from a Brand intake inquiry: open the form with the brand filled in.
   const { newBrand } = await searchParams;
+  const cert = signerCertInfo();
+  const certDate = cert?.validTo.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Los_Angeles" });
 
   return (
     <AdminShell name={admin.name} role={admin.role}>
@@ -34,6 +37,14 @@ export default async function WalletPage({ searchParams }: { searchParams: Promi
           Apple Wallet signing isn&apos;t configured yet — taps are tracked and the web coupon is
           served, but no .pkpass is issued. Set the WALLET_* environment variables once the Apple
           cert arrives.
+        </p>
+      )}
+
+      {cert && cert.daysLeft <= CERT_WARN_DAYS && (
+        <p className="mb-6 rounded-2xl border border-gold bg-gold/10 px-4 py-3 text-xs text-ink">
+          {cert.daysLeft < 0
+            ? `The Apple Wallet signing certificate expired on ${certDate}. New passes and pass updates won't work until it is renewed in the Apple Developer account.`
+            : `The Apple Wallet signing certificate expires on ${certDate} (${cert.daysLeft} day${cert.daysLeft === 1 ? "" : "s"}). New passes and pass updates stop working after that — renew it in the Apple Developer account.`}
         </p>
       )}
 
@@ -92,6 +103,13 @@ export default async function WalletPage({ searchParams }: { searchParams: Promi
             </tbody>
           </table>
         </section>
+      )}
+
+      {cert && (
+        <p className="mt-4 text-xs text-muted">
+          Apple Wallet signing certificate{cert.passTypeId ? ` · ${cert.passTypeId}` : ""} · valid until {certDate}
+          {cert.daysLeft >= 0 ? ` (${cert.daysLeft.toLocaleString()} days)` : " (expired)"}. It signs every pass and sends every pass update.
+        </p>
       )}
     </AdminShell>
   );

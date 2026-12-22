@@ -161,7 +161,8 @@ export async function passInstallState(campaignId: string) {
       redeemed: sql<number>`count(*) filter (where redeemed_at is not null)::int`,
     })
     .from(passes)
-    .where(eq(passes.campaignId, campaignId));
+    // An operator's own test pass is never part of a campaign's numbers.
+    .where(and(eq(passes.campaignId, campaignId), eq(passes.isTest, false)));
   return row;
 }
 

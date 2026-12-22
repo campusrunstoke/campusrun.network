@@ -12,6 +12,8 @@ import {
   check,
   numeric,
   jsonb,
+  integer,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 /**
@@ -218,13 +220,30 @@ export type NewLead = typeof leads.$inferInsert;
 /** Future hook (§7): v1 is always "none"; a per-campaign gate flips on later without a rebuild. */
 export const gateModeEnum = pgEnum("gate_mode", ["none", "email", "phone"]);
 
-/** The five funnel hops. One row per hop in wallet_events. */
+/**
+ * The five funnel hops, one row per hop in wallet_events — plus "update_sent", the
+ * operator's own action (a Send update going out), so it shows in the Activity log.
+ * Funnel maths filters by type, so an update never counts as a hop.
+ */
 export const walletEventTypeEnum = pgEnum("wallet_event_type", [
   "tap",
   "pass_added",
   "pass_removed",
   "click",
   "redemption",
+  "update_sent",
+]);
+
+/**
+ * A Send update's life: written (draft) → saved for the brand to approve (ready) →
+ * going out (sending) → sent. "sending" is the lock that makes a send happen once.
+ */
+export const walletUpdateStatusEnum = pgEnum("wallet_update_status", [
+  "draft",
+  "ready",
+  "sending",
+  "sent",
+  "discarded",
 ]);
 
 export const deviceTypeEnum = pgEnum("device_type", ["ios", "android", "other"]);
@@ -426,6 +445,15 @@ export const passes = pgTable(
     // Minted for one phone on a shared card (many passes per card) rather than as the
     // card's single pass.
     shared: boolean("shared").notNull().default(false),
+    // An operator's own test pass for "Send to my phone first": a real, registered pass
+    // that is never counted in results and never part of an update's audience.
+    isTest: boolean("is_test").notNull().default(false),
+    // When this pass's content last changed because an update was sent to it. Null = it
+    // still has exactly what it was issued with. Apple's "what changed since" call and
+    // Last-Modified both read this.
+    contentUpdatedAt: timestamp("content_updated_at", { withTimezone: true }),
+    // Test passes only: the unsent update this pass is currently showing.
+    testUpdateId: uuid("test_update_id").references((): AnyPgColumn => walletUpdates.id, { onDelete: "set null" }),
   },
   (t) => [
     // One pass per card — but only for personal cards; shared cards mint one per phone.
@@ -452,6 +480,9 @@ export const passRegistrations = pgTable(
       .notNull()
       .references(() => passes.serial, { onDelete: "cascade" }),
     pushToken: text("push_token").notNull(),
+    // Apple answered 410 for this token: stop pushing to it. Kept (not deleted) because a
+    // dead token is not the same as the person removing the pass.
+    pushDeadAt: timestamp("push_dead_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("pass_registrations_device_pass_uq").on(t.deviceLibraryId, t.passSerial),
@@ -461,6 +492,83 @@ export const passRegistrations = pgTable(
 );
 
 export type PassRegistration = typeof passRegistrations.$inferSelect;
+
+/**
+ * A "Send update": one lock-screen message (and optionally one link pointed somewhere
+ * new) for everyone who still has a campaign's pass. Written and saved here first;
+ * nothing reaches a phone until it is sent, and a sent update is never edited.
+ */
+export const walletUpdates = pgTable(
+  "wallet_updates",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    campaignId: uuid("campaign_id")
+      .notNull()
+      .references(() => walletCampaigns.id, { onDelete: "cascade" }),
+    status: walletUpdateStatusEnum("status").notNull().default("draft"),
+    // The banner text. Nullable so a later locations-only update needs no message.
+    message: text("message"),
+    // Optional link swap: which pass link, and where it should go from the send onward.
+    // The old destination is recorded at send time so the change can be shown and undone.
+    linkAction: linkActionEnum("link_action"),
+    linkDestination: text("link_destination"),
+    linkPreviousDestination: text("link_previous_destination"),
+    // Bumped on every edit. An update counts as phone-tested only while testedRevision
+    // equals revision, so editing the wording clears the mark by itself.
+    revision: integer("revision").notNull().default(1),
+    testedRevision: integer("tested_revision"),
+    testedAt: timestamp("tested_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => admins.id, { onDelete: "set null" }),
+    // Filled in by the send.
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    sentBy: uuid("sent_by").references(() => admins.id, { onDelete: "set null" }),
+    audienceAtSend: integer("audience_at_send"), // passes (people)
+    devicesTargeted: integer("devices_targeted"), // push tokens
+    pushOk: integer("push_ok"),
+    pushFailed: integer("push_failed"),
+    pushGone: integer("push_gone"), // Apple said 410: token no longer valid
+  },
+  (t) => [
+    index("wallet_updates_campaign_created_idx").on(t.campaignId, t.createdAt),
+    // One unsent update per campaign. Also the backstop against two people deploying at
+    // once: only one row per campaign can ever be on its way out.
+    uniqueIndex("wallet_updates_one_open_per_campaign_uq")
+      .on(t.campaignId)
+      .where(sql`${t.status} in ('draft', 'ready', 'sending')`),
+  ],
+);
+
+export type WalletUpdate = typeof walletUpdates.$inferSelect;
+export type NewWalletUpdate = typeof walletUpdates.$inferInsert;
+
+/**
+ * Who an update went to: one row per pass and device, frozen at the moment of sending,
+ * with Apple's answer to the push. "Taps since send" and "removals since send" are
+ * counted against exactly these passes, so later joiners never blur an update's result.
+ */
+export const walletUpdateDeliveries = pgTable(
+  "wallet_update_deliveries",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updateId: uuid("update_id")
+      .notNull()
+      .references(() => walletUpdates.id, { onDelete: "cascade" }),
+    // No foreign key, like wallet_events: the record of a send outlives the pass.
+    passSerial: text("pass_serial").notNull(),
+    deviceLibraryId: text("device_library_id").notNull(),
+    apnsStatus: smallint("apns_status"), // 200 delivered to Apple, 410 token gone, null = not attempted
+    apnsReason: text("apns_reason"),
+  },
+  (t) => [
+    uniqueIndex("wallet_update_deliveries_uq").on(t.updateId, t.passSerial, t.deviceLibraryId),
+    index("wallet_update_deliveries_pass_idx").on(t.passSerial),
+  ],
+);
+
+export type WalletUpdateDelivery = typeof walletUpdateDeliveries.$inferSelect;
 
 /** Stores for redemption option A (§5). Store identity = a QR poster at the register; optional staff PIN. */
 export const walletStores = pgTable(

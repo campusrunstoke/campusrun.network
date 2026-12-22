@@ -21,6 +21,7 @@ import {
   giveawayStats,
   offerStats,
 } from "@/lib/wallet/stats";
+import { updateAudience } from "@/lib/wallet/updates";
 import QRCode from "qrcode";
 import { cardUrl } from "@/lib/wallet/cards";
 import AdminShell from "../../AdminShell";
@@ -46,7 +47,7 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
   const [campaign] = await db.select().from(walletCampaigns).where(eq(walletCampaigns.id, id)).limit(1);
   if (!campaign) notFound();
 
-  const [funnel, devices, actions, stores, methods, byHour, byDow, installs, series, events, cards, links, storeRows, passRows, leaderboard, giveaway, offer] =
+  const [funnel, devices, actions, stores, methods, byHour, byDow, installs, series, events, cards, links, storeRows, passRows, leaderboard, giveaway, offer, audience] =
     await Promise.all([
       campaignFunnel(id),
       deviceSplit(id),
@@ -65,6 +66,7 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
       cardLeaderboard(id),
       giveawayStats(id),
       offerStats(id),
+      updateAudience(id),
     ]);
   const offerPage = offerPageSchema.safeParse(campaign.offerPage);
   const offerLinked = links.some((l) => l.destination.includes("/offer/{pass}"));
@@ -261,6 +263,13 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
                 ...(usesRedemption ? [["Redeemed", installs.redeemed] as [string, number]] : []),
               ]}
             />
+            {audience.inWallet > 0 && (
+              <div className="mt-4 border-t border-line pt-3 text-xs leading-relaxed text-muted">
+                <span className="font-semibold text-ink">{audience.passes.toLocaleString()}</span> of the {audience.inWallet.toLocaleString()} still in
+                Wallet can receive a pass update ({audience.devices.toLocaleString()} device{audience.devices === 1 ? "" : "s"}).
+                {audience.unreachable > 0 && ` ${audience.unreachable.toLocaleString()} ha${audience.unreachable === 1 ? "s" : "ve"} no working push token on file.`}
+              </div>
+            )}
           </Panel>
           {usesRedemption && (
             <>
@@ -355,6 +364,7 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
 
 
 const EVENT_NAME: Record<string, string> = {
+  update_sent: "Update sent",
   tap: "Card tapped",
   pass_added: "Added to Wallet",
   pass_removed: "Removed",
