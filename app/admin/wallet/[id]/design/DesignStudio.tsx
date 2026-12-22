@@ -52,6 +52,7 @@ export default function DesignStudio({
   initialLinks,
   existing,
   hasCards,
+  defaultSender,
 }: {
   campaignId: string;
   brand: string;
@@ -61,6 +62,7 @@ export default function DesignStudio({
   initialLinks: LinkRow[];
   existing: { poster: boolean; banner: boolean; logo: boolean };
   hasCards: boolean;
+  defaultSender: string;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("artwork");
@@ -536,7 +538,7 @@ export default function DesignStudio({
             </div>
           )}
 
-          {tab === "wording" && <FieldsPanel fields={fields} brand={brand} onChange={(f) => { setFields(f); setDirty(true); }} />}
+          {tab === "wording" && <FieldsPanel fields={fields} brand={brand} defaultSender={defaultSender} onChange={(f) => { setFields(f); setDirty(true); }} />}
 
           {tab === "links" && <LinksPanel links={links} onChange={(l) => { setLinks(l); setDirty(true); }} />}
 

@@ -24,6 +24,13 @@ export const walletConfig = {
   signerKeyPassphrase: process.env.WALLET_SIGNER_KEY_PASSPHRASE || undefined,
 };
 
+/**
+ * The sender name written into a pass: the campaign's own, or the site-wide default
+ * when the campaign has none (or only spaces).
+ */
+export const organizationNameFor = (campaignName: string | null | undefined): string =>
+  campaignName?.trim() || walletConfig.organizationName;
+
 /** True only when every piece needed to sign a real, installable pass is present. */
 export const walletConfigured: boolean = Boolean(
   walletConfig.passTypeIdentifier &&

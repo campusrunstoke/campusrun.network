@@ -1,5 +1,5 @@
 import { PKPass, PassType } from "passkit-generator";
-import { walletConfig, walletConfigured, WalletNotConfiguredError } from "./config";
+import { organizationNameFor, walletConfig, walletConfigured, WalletNotConfiguredError } from "./config";
 import { passAssets } from "./assets";
 import { siteUrl } from "@/lib/campaigns";
 import { SMS_DISCLOSURE } from "@/lib/sms";
@@ -132,7 +132,7 @@ export async function buildPass(
     {
       passTypeIdentifier,
       teamIdentifier: walletConfig.teamIdentifier!,
-      organizationName: walletConfig.organizationName,
+      organizationName: organizationNameFor(campaign.organizationName),
       description: `${campaign.brand} — ${campaign.name}`,
       serialNumber: pass.serial,
       // Per-pass secret Apple echoes back on every web-service call (register/get/unregister),

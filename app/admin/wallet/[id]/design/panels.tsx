@@ -288,7 +288,7 @@ export function BackgroundProps({ fill, onChange }: { fill: Fill; onChange: (f: 
 
 /* --------------------------------- wording ---------------------------------- */
 
-export function FieldsPanel({ fields, onChange, brand }: { fields: Fields; onChange: (f: Fields) => void; brand: string }) {
+export function FieldsPanel({ fields, onChange, brand, defaultSender }: { fields: Fields; onChange: (f: Fields) => void; brand: string; defaultSender: string }) {
   const set = <K extends keyof Fields>(k: K, v: Fields[K]) => onChange({ ...fields, [k]: v });
   const str = (v: string | null) => v ?? "";
   return (
@@ -323,6 +323,12 @@ export function FieldsPanel({ fields, onChange, brand }: { fields: Fields; onCha
             <textarea value={str(fields.terms)} rows={3} onChange={(e) => set("terms", e.target.value)} className="w-full rounded-lg border border-line bg-white px-2.5 py-2 text-sm text-ink outline-none focus:border-ink/40" placeholder="No purchase necessary. While supplies last." />
           </Field>
         </div>
+      </Panel>
+
+      <Panel title="Sender name" hint="Who Apple says the pass is from — for example next to it on the lock screen. Not shown on the pass artwork.">
+        <Field label="Sender name" hint={`Leave empty to show “${defaultSender}”. Passes already in someone's Wallet keep the name they were given.`}>
+          <Text value={str(fields.organizationName)} onChange={(v) => set("organizationName", v)} placeholder={defaultSender} />
+        </Field>
       </Panel>
 
       <Panel title="Colours" hint="Text colours apply to Apple's wording. Background shows on the older-iPhone layout and around the art.">
