@@ -296,6 +296,10 @@ export const walletCampaigns = pgTable(
     // Kill switch for the giveaway link — hides it from new passes instantly, no redeploy.
     giveawayEnabled: boolean("giveaway_enabled").notNull().default(false),
     headerText: text("header_text"), // top-right on the pass; falls back to `brand`
+    // Who the pass says it is from (Apple's organizationName), so a client brand's pass
+    // can carry the brand's name. Null → the site-wide default ("Campus Run"). A pass
+    // already in a Wallet keeps the name it was issued with until it is next re-signed.
+    organizationName: text("organization_name"),
     // Layout controls. Apple allows no custom fonts in pass text, so brand typography
     // lives in the logo and artwork images; these only steer Apple's own fields.
     textAlign: text("text_align").notNull().default("left"), // left | center | right

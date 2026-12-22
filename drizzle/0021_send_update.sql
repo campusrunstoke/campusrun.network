@@ -37,6 +37,7 @@ ALTER TABLE "pass_registrations" ADD COLUMN "push_dead_at" timestamp with time z
 ALTER TABLE "passes" ADD COLUMN "is_test" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "passes" ADD COLUMN "content_updated_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "passes" ADD COLUMN "test_update_id" uuid;--> statement-breakpoint
+ALTER TABLE "wallet_campaigns" ADD COLUMN "organization_name" text;--> statement-breakpoint
 ALTER TABLE "wallet_update_deliveries" ADD CONSTRAINT "wallet_update_deliveries_update_id_wallet_updates_id_fk" FOREIGN KEY ("update_id") REFERENCES "public"."wallet_updates"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "wallet_updates" ADD CONSTRAINT "wallet_updates_campaign_id_wallet_campaigns_id_fk" FOREIGN KEY ("campaign_id") REFERENCES "public"."wallet_campaigns"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "wallet_updates" ADD CONSTRAINT "wallet_updates_created_by_admins_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."admins"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint

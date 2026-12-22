@@ -1,5 +1,5 @@
 {
-  "id": "612e40b0-e1c6-45fd-9d4c-248136785362",
+  "id": "3f3feb7d-8242-448c-9068-aab0d05f0b79",
   "prevId": "6f061012-5c52-431f-b7d2-4e9e20840eab",
   "version": "7",
   "dialect": "postgresql",
@@ -1688,6 +1688,12 @@
         },
         "header_text": {
           "name": "header_text",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "organization_name": {
+          "name": "organization_name",
           "type": "text",
           "primaryKey": false,
           "notNull": false

@@ -17,7 +17,7 @@ BEGIN
     RAISE EXCEPTION 'drizzle.__drizzle_migrations not found — this database was not migrated by Drizzle. Stop and check.';
   END IF;
   SELECT max(created_at) INTO latest FROM drizzle.__drizzle_migrations;
-  IF latest = 1797977772903 THEN
+  IF latest = 1797982103280 THEN
     RAISE EXCEPTION '0021_send_update is already applied. Nothing to do.';
   END IF;
   IF latest IS DISTINCT FROM 1791867591567 THEN
@@ -70,6 +70,8 @@ ALTER TABLE "passes" ADD COLUMN "content_updated_at" timestamp with time zone;
 
 ALTER TABLE "passes" ADD COLUMN "test_update_id" uuid;
 
+ALTER TABLE "wallet_campaigns" ADD COLUMN "organization_name" text;
+
 ALTER TABLE "wallet_update_deliveries" ADD CONSTRAINT "wallet_update_deliveries_update_id_wallet_updates_id_fk" FOREIGN KEY ("update_id") REFERENCES "public"."wallet_updates"("id") ON DELETE cascade ON UPDATE no action;
 
 ALTER TABLE "wallet_updates" ADD CONSTRAINT "wallet_updates_campaign_id_wallet_campaigns_id_fk" FOREIGN KEY ("campaign_id") REFERENCES "public"."wallet_campaigns"("id") ON DELETE cascade ON UPDATE no action;
@@ -90,6 +92,6 @@ ALTER TABLE "passes" ADD CONSTRAINT "passes_test_update_id_wallet_updates_id_fk"
 
 -- The row Drizzle itself would have written, so `npm run db:migrate` stays in step.
 INSERT INTO drizzle.__drizzle_migrations ("hash", "created_at")
-VALUES ('ad01ca15409c25a59c89087c6a88c9a6e260dbc5e70b4ffc1f8759fdd1d3e41e', 1797977772903);
+VALUES ('c73c1f447fd0344622ff77bd16e03db86da3970688215039dda162a34738e32c', 1797982103280);
 
 COMMIT;

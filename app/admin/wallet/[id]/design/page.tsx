@@ -6,6 +6,7 @@ import { walletCampaigns, walletCards, walletLinks } from "@/lib/db/schema";
 import { requireAdmin } from "@/lib/auth/session";
 import { designSchema, type DesignSave } from "@/lib/validation";
 import { adoptExistingArtwork } from "@/lib/wallet/adopt";
+import { walletConfig } from "@/lib/wallet/config";
 import AdminShell from "../../../AdminShell";
 import DesignStudio from "./DesignStudio";
 
@@ -34,6 +35,7 @@ export default async function DesignPage({ params }: { params: Promise<{ id: str
   const fields: DesignSave["fields"] = {
     passStyle: campaign.passStyle === "poster" ? "poster" : "coupon",
     headerText: campaign.headerText,
+    organizationName: campaign.organizationName,
     hideHeaderText: campaign.hideHeaderText,
     offerLabel: campaign.offerLabel,
     offerValue: campaign.offerValue,
@@ -64,6 +66,7 @@ export default async function DesignPage({ params }: { params: Promise<{ id: str
         }))}
         existing={{ poster: Boolean(campaign.backgroundPng), banner: Boolean(campaign.stripPng), logo: Boolean(campaign.logoPng) }}
         hasCards={cardCount.n > 0}
+        defaultSender={walletConfig.organizationName}
       />
     </AdminShell>
   );

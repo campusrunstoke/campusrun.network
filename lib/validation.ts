@@ -210,6 +210,7 @@ export const designSaveSchema = z.object({
   fields: z.object({
     passStyle: z.enum(["poster", "coupon"]),
     headerText: optionalText(60),
+    organizationName: optionalText(40),
     hideHeaderText: z.boolean(),
     offerLabel: optionalText(40),
     offerValue: optionalText(60),

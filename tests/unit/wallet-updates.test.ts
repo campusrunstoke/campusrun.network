@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { signerCertInfo } from "@/lib/wallet/cert";
+import { organizationNameFor, walletConfig } from "@/lib/wallet/config";
 
 // A throwaway self-signed certificate shaped like a Pass Type ID certificate
 // (subject UID = the pass type). Valid 2026-12-22 → 2027-12-22. No private key here.
@@ -70,5 +71,19 @@ describe("Neon-ready migration scripts", () => {
     const hash = createHash("sha256").update(readFileSync(join(root, `drizzle/${tag}.sql`), "utf8")).digest("hex");
     const script = readFileSync(join(dir, file), "utf8");
     expect(script).toContain(`VALUES ('${hash}', ${entry!.when});`);
+  });
+});
+
+describe("organizationNameFor", () => {
+  it("uses the campaign's sender name when it has one", () => {
+    expect(organizationNameFor("Pocari Sweat")).toBe("Pocari Sweat");
+    expect(organizationNameFor("  Pocari Sweat  ")).toBe("Pocari Sweat");
+  });
+
+  it("falls back to the site-wide name when blank, so untouched campaigns sign exactly as before", () => {
+    for (const blank of [null, undefined, "", "   "]) {
+      expect(organizationNameFor(blank)).toBe(walletConfig.organizationName);
+    }
+    expect(walletConfig.organizationName).toBe(process.env.WALLET_ORG_NAME?.trim() || "Campus Run");
   });
 });
