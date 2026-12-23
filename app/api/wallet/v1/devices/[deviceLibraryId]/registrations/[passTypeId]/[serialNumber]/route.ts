@@ -16,6 +16,10 @@ type Params = Promise<{ deviceLibraryId: string; passTypeId: string; serialNumbe
  *
  * This is the pass_added signal — iOS calls it the moment the pass is added to Wallet.
  * 201 when newly registered, 200 if already registered (idempotent), 401 on bad token.
+ *
+ * A device registers again whenever its push token changes, so an existing registration
+ * takes the new token (and is usable again if Apple had reported the old one dead) —
+ * otherwise a later pass update would be pushed to a token that no longer exists.
  */
 export async function POST(req: NextRequest, ctx: { params: Params }) {
   const { deviceLibraryId, serialNumber } = await ctx.params;
@@ -31,7 +35,7 @@ export async function POST(req: NextRequest, ctx: { params: Params }) {
   }
 
   const [existing] = await db
-    .select({ id: passRegistrations.id })
+    .select({ id: passRegistrations.id, pushToken: passRegistrations.pushToken, pushDeadAt: passRegistrations.pushDeadAt })
     .from(passRegistrations)
     .where(
       and(
@@ -41,7 +45,16 @@ export async function POST(req: NextRequest, ctx: { params: Params }) {
     )
     .limit(1);
 
-  if (existing) return new NextResponse(null, { status: 200 });
+  if (existing) {
+    // Never overwrite a good token with an empty one (a registration body we couldn't read).
+    if (pushToken && (pushToken !== existing.pushToken || existing.pushDeadAt)) {
+      await db
+        .update(passRegistrations)
+        .set({ pushToken, pushDeadAt: null })
+        .where(eq(passRegistrations.id, existing.id));
+    }
+    return new NextResponse(null, { status: 200 });
+  }
 
   await db.insert(passRegistrations).values({ deviceLibraryId, passSerial: serialNumber, pushToken });
 

@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
-import { db } from "@/lib/db";
-import { passRegistrations } from "@/lib/db/schema";
+import { parseUpdatedSince, updatedSerialsForDevice } from "@/lib/wallet/web-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,23 +7,20 @@ export const dynamic = "force-dynamic";
 type Params = Promise<{ deviceLibraryId: string; passTypeId: string }>;
 
 /**
- * List serials of passes registered to a device that changed since a tag (Apple polls
- * this to know which passes to refresh).
+ * Which of a device's passes have changed since a tag (Apple asks this after a push, to
+ * know which passes to download again).
  * GET /v1/devices/{deviceLibraryId}/registrations/{passTypeId}?passesUpdatedSince={tag}
  *
- * v1 never changes pass content, so there is nothing to refresh → 204 No Content. The
- * endpoint exists and is correct, so switching on push updates later needs no rewrite.
+ * A pass counts as changed only once an update has been sent to it. Until that happens
+ * this answers 204 No Content for every device, exactly as it always has — asking never
+ * causes a pass to be re-downloaded. Apple sends no Authorization header on this call.
  */
 export async function GET(req: NextRequest, ctx: { params: Params }) {
-  const { deviceLibraryId } = await ctx.params;
+  const { deviceLibraryId, passTypeId } = await ctx.params;
+  const since = parseUpdatedSince(req.nextUrl.searchParams.get("passesUpdatedSince"));
 
-  const regs = await db
-    .select({ serial: passRegistrations.passSerial })
-    .from(passRegistrations)
-    .where(eq(passRegistrations.deviceLibraryId, deviceLibraryId));
+  const updated = await updatedSerialsForDevice(deviceLibraryId, passTypeId, since);
+  if (!updated) return new NextResponse(null, { status: 204 });
 
-  if (regs.length === 0) return new NextResponse(null, { status: 204 });
-
-  // No pass has been updated yet in v1 → report nothing to refresh.
-  return new NextResponse(null, { status: 204 });
+  return NextResponse.json(updated, { headers: { "Cache-Control": "no-store" } });
 }
