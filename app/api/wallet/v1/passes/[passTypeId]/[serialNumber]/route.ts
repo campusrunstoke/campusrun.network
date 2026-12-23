@@ -6,6 +6,7 @@ import { authenticatePass } from "@/lib/wallet/apple-auth";
 import { buildPass } from "@/lib/wallet/pass";
 import { walletConfigured } from "@/lib/wallet/config";
 import { campaignLinks } from "@/lib/wallet/events";
+import { notModifiedSince, passLastModified } from "@/lib/wallet/web-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,6 +20,9 @@ type Params = Promise<{ passTypeId: string; serialNumber: string }>;
  * The Authorization header carries the pass's own token, so we can both authenticate AND
  * re-sign with it (we never persist the plaintext token). This is what makes future push
  * updates possible without storing secrets.
+ *
+ * A device that already has the current version (If-Modified-Since) gets 304 and keeps
+ * its pass untouched: nothing is re-signed unless an update was sent since it last asked.
  */
 export async function GET(req: NextRequest, ctx: { params: Params }) {
   const { serialNumber } = await ctx.params;
@@ -26,6 +30,14 @@ export async function GET(req: NextRequest, ctx: { params: Params }) {
   const authorization = req.headers.get("authorization");
   const pass = await authenticatePass(authorization, serialNumber);
   if (!pass) return new NextResponse(null, { status: 401 });
+
+  const lastModified = passLastModified(pass);
+  if (notModifiedSince(req.headers.get("if-modified-since"), lastModified)) {
+    return new NextResponse(null, {
+      status: 304,
+      headers: { "Last-Modified": lastModified.toUTCString(), "Cache-Control": "no-store" },
+    });
+  }
   if (!walletConfigured) return new NextResponse(null, { status: 501 });
 
   const token = /^ApplePass\s+(.+)$/i.exec(authorization!.trim())![1];
@@ -44,7 +56,7 @@ export async function GET(req: NextRequest, ctx: { params: Params }) {
       status: 200,
       headers: {
         "Content-Type": "application/vnd.apple.pkpass",
-        "Last-Modified": (pass.addedAt ?? pass.createdAt).toUTCString(),
+        "Last-Modified": lastModified.toUTCString(),
         "Cache-Control": "no-store",
       },
     });
