@@ -18,6 +18,30 @@ export type FeaturedLink = Pick<WalletLink, "action" | "label"> & {
   destination?: string | null;
 };
 
+/** An update's message as it is written onto a pass. */
+export type PassUpdateContent = { message: string; placement: "back" | "front" };
+
+/**
+ * Wallet shows a lock-screen banner only when a field's value changes AND that field
+ * carries a changeMessage. "%@" is replaced by the new value, so the banner reads as
+ * exactly the message. Only ever one field per pass carries it — two would mean two banners.
+ */
+const UPDATE_CHANGE_MESSAGE = "%@";
+
+/** Placement "back": the message as its own row at the top of the back of the pass. */
+export function updateBackRow(update: PassUpdateContent | null | undefined) {
+  const message = update?.message.trim();
+  if (!update || update.placement !== "back" || !message) return null;
+  return { key: "update", label: "LATEST", value: message, changeMessage: UPDATE_CHANGE_MESSAGE };
+}
+
+/** Placement "front": the message replaces the footer line. Same field key, new value. */
+export function footerWithUpdate<T extends { value: string }>(footer: T, update: PassUpdateContent | null | undefined): T {
+  const message = update?.message.trim();
+  if (!update || update.placement !== "front" || !message) return footer;
+  return { ...footer, value: message, changeMessage: UPDATE_CHANGE_MESSAGE };
+}
+
 /**
  * Builds a signed .pkpass buffer for one card's pass. Per-pass values (serial,
  * authenticationToken, webServiceURL) are injected here so a tap and a later
@@ -78,13 +102,16 @@ function buildBackFields(
  * `preview` builds a design-check pass for the designer's "send to my phone": no web
  * service (nothing registers, so no pass_added), and links go straight to their real
  * destinations (no click is logged) — a preview never touches a campaign's numbers.
+ *
+ * `update` is a Send update's message for this pass. Without one the pass is built
+ * exactly as it always was — the same fields, in the same order.
  */
 export async function buildPass(
   pass: Pick<Pass, "serial" | "cardId">,
   campaign: WalletCampaign,
   authToken: string | null,
   links: FeaturedLink[] = [],
-  { preview = false }: { preview?: boolean } = {},
+  { preview = false, update = null }: { preview?: boolean; update?: PassUpdateContent | null } = {},
 ): Promise<Buffer> {
   if (!walletConfigured) throw new WalletNotConfiguredError();
 
@@ -161,13 +188,20 @@ export async function buildPass(
     value: campaign.offerValue || "Your reward",
     textAlignment,
   };
-  const where = {
-    key: "where",
-    label: campaign.secondaryLabel || "WHERE TO BUY",
-    value: campaign.secondaryValue || "Tap for the map",
-    textAlignment,
-  };
-  const backFields = buildBackFields(pass.serial, base, campaign.terms, links, pass.cardId, linkUrl, preview, campaign.showBarcode);
+  const where = footerWithUpdate(
+    {
+      key: "where",
+      label: campaign.secondaryLabel || "WHERE TO BUY",
+      value: campaign.secondaryValue || "Tap for the map",
+      textAlignment,
+    },
+    update,
+  );
+  const updateRow = updateBackRow(update);
+  const backFields = [
+    ...(updateRow ? [updateRow] : []),
+    ...buildBackFields(pass.serial, base, campaign.terms, links, pass.cardId, linkUrl, preview, campaign.showBarcode),
+  ];
 
   if (isPoster) {
     // posterGeneric (iOS 27) is the full-bleed poster layout built for coupons and

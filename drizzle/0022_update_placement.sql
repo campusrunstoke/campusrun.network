@@ -1,0 +1,1 @@
+ALTER TABLE "wallet_updates" ADD COLUMN "placement" text DEFAULT 'back' NOT NULL;

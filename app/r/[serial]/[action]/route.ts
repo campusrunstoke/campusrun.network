@@ -7,6 +7,7 @@ import { detectDevice, isBot } from "@/lib/wallet/ids";
 import { LINK_ACTIONS, type LinkAction } from "@/lib/wallet/types";
 import { siteUrl } from "@/lib/campaigns";
 import { withEntryCode } from "@/lib/sms";
+import { testPassLinkDestination } from "@/lib/wallet/updates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,11 +40,15 @@ export async function GET(req: NextRequest, ctx: { params: Params }) {
   // A text-to-enter link carries this pass's entry code ("POCARI #7A2F9C"), so the entry
   // that comes back by text is tied to this exact pass, card and campaign.
   // "{pass}" marks our own per-pass pages (e.g. /offer/{pass}): fill in this pass.
-  const destination = link?.destination ? withEntryCode(link.destination.replaceAll("{pass}", serial), serial) : fallback;
+  // An operator's test pass follows the link its unsent update would set, so the swap can
+  // be checked on a phone before anyone else's link changes. Everyone else: the live link.
+  const target = (await testPassLinkDestination(pass, action as LinkAction)) ?? link?.destination;
+  const destination = target ? withEntryCode(target.replaceAll("{pass}", serial), serial) : fallback;
   const userAgent = req.headers.get("user-agent");
 
-  // Link-preview robots still get forwarded (so previews work) but are never counted.
-  if (!isBot(userAgent)) after(() =>
+  // Link-preview robots still get forwarded (so previews work) but are never counted —
+  // and neither is a test pass.
+  if (!isBot(userAgent) && !pass.isTest) after(() =>
     logEvent({
       type: "click",
       campaignId: pass.campaignId,

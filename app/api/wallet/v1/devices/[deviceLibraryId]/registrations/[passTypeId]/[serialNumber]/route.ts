@@ -70,7 +70,8 @@ export async function POST(req: NextRequest, ctx: { params: Params }) {
       .update(passes)
       .set({ status: "added", addedAt: new Date() })
       .where(eq(passes.serial, serialNumber));
-    await logEvent({
+    // An operator's own test pass is tracked, but never counted in a campaign's results.
+    if (!pass.isTest) await logEvent({
       type: "pass_added",
       campaignId: pass.campaignId,
       cardId: pass.cardId,
@@ -114,7 +115,7 @@ export async function DELETE(req: NextRequest, ctx: { params: Params }) {
       .update(passes)
       .set({ status: "removed", removedAt: new Date() })
       .where(eq(passes.serial, serialNumber));
-    await logEvent({
+    if (!pass.isTest) await logEvent({
       type: "pass_removed",
       campaignId: pass.campaignId,
       cardId: pass.cardId,

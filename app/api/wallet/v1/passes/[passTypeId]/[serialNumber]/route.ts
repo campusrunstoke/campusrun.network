@@ -7,6 +7,7 @@ import { buildPass } from "@/lib/wallet/pass";
 import { walletConfigured } from "@/lib/wallet/config";
 import { campaignLinks } from "@/lib/wallet/events";
 import { notModifiedSince, passLastModified } from "@/lib/wallet/web-service";
+import { passUpdateContent } from "@/lib/wallet/updates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest, ctx: { params: Params }) {
 
   try {
     const links = await campaignLinks(campaign.id);
-    const buffer = await buildPass(pass, campaign, token, links);
+    const buffer = await buildPass(pass, campaign, token, links, { update: await passUpdateContent(pass) });
     return new Response(new Uint8Array(buffer), {
       status: 200,
       headers: {
