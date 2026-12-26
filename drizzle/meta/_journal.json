@@ -155,6 +155,13 @@
       "when": 1797982103280,
       "tag": "0021_send_update",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798240563331,
+      "tag": "0022_update_placement",
+      "breakpoints": true
     }
   ]
 }

@@ -266,3 +266,32 @@ export const smsProgramPatchSchema = smsProgramSchema.partial().extend({
   steps: z.array(z.string().trim().max(640)).max(6).nullable().optional(),
   liveSending: z.boolean().optional(),
 });
+
+/** Send update: house rule for the banner text. Apple publishes no limit of its own. */
+export const UPDATE_MESSAGE_TARGET = 60;
+export const UPDATE_MESSAGE_MAX = 120;
+
+/** PUT /api/admin/wallet/campaigns/[id]/update — the campaign's unsent update. */
+export const updateDraftSchema = z
+  .object({
+    // One line: a banner has no paragraphs, so any run of whitespace becomes a space.
+    message: z
+      .string()
+      .transform((s) => s.replace(/\s+/g, " ").trim())
+      .pipe(z.string().min(1, "write a message").max(UPDATE_MESSAGE_MAX, `keep it under ${UPDATE_MESSAGE_MAX} characters`)),
+    placement: z.enum(["back", "front"]).default("back"),
+    linkAction: z.enum(["map", "website", "video", "shop", "giveaway"]).nullable().default(null),
+    // A swapped link always goes to a secure web page.
+    linkDestination: z
+      .preprocess(
+        (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null),
+        z.string().max(2048).regex(/^https:\/\/[^\s]+$/i, "the new link must start with https://").nullable(),
+      )
+      .default(null),
+  })
+  .refine((d) => (d.linkAction === null) === (d.linkDestination === null), {
+    message: "choose a pass link and give it a new address, or leave both empty",
+    path: ["linkDestination"],
+  });
+
+export type UpdateDraft = z.infer<typeof updateDraftSchema>;

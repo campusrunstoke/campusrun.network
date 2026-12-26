@@ -21,12 +21,16 @@ import {
   giveawayStats,
   offerStats,
 } from "@/lib/wallet/stats";
-import { updateAudience } from "@/lib/wallet/updates";
+import { isPhoneTested, openUpdate, testPasses, updateAudience } from "@/lib/wallet/updates";
+import { walletConfigured } from "@/lib/wallet/config";
+import { authTokenDerivable } from "@/lib/wallet/ids";
+import { UPDATE_MESSAGE_MAX, UPDATE_MESSAGE_TARGET } from "@/lib/validation";
 import QRCode from "qrcode";
 import { cardUrl } from "@/lib/wallet/cards";
 import AdminShell from "../../AdminShell";
 import TapsChart from "./TapsChart";
 import CampaignTools from "./CampaignTools";
+import SendUpdate from "./SendUpdate";
 import OfferPageEditor from "./OfferPageEditor";
 import { offerPageSchema } from "@/lib/offer";
 import { siteUrl } from "@/lib/campaigns";
@@ -47,7 +51,7 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
   const [campaign] = await db.select().from(walletCampaigns).where(eq(walletCampaigns.id, id)).limit(1);
   if (!campaign) notFound();
 
-  const [funnel, devices, actions, stores, methods, byHour, byDow, installs, series, events, cards, links, storeRows, passRows, leaderboard, giveaway, offer, audience] =
+  const [funnel, devices, actions, stores, methods, byHour, byDow, installs, series, events, cards, links, storeRows, passRows, leaderboard, giveaway, offer, audience, draft, testRows] =
     await Promise.all([
       campaignFunnel(id),
       deviceSplit(id),
@@ -67,7 +71,25 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
       giveawayStats(id),
       offerStats(id),
       updateAudience(id),
+      openUpdate(id),
+      testPasses(id),
     ]);
+  // The operator's own test passes, with a QR for the one they'd add to their phone.
+  // The link is the pass's own download address; its serial is the secret.
+  const testPassRows = await Promise.all(
+    testRows.map(async (p, i) => {
+      const url = `${siteUrl()}/pass/${p.serial}`;
+      const live = p.status !== "removed" && i === testRows.findIndex((r) => r.status !== "removed");
+      return {
+        serial: p.serial,
+        url,
+        qr: live ? await QRCode.toDataURL(url, { margin: 1, width: 360, color: { dark: "#003B5C", light: "#FFFFFF" } }) : null,
+        status: p.status,
+        devices: p.devices,
+        showingUpdate: p.showingUpdate,
+      };
+    }),
+  );
   const offerPage = offerPageSchema.safeParse(campaign.offerPage);
   const offerLinked = links.some((l) => l.destination.includes("/offer/{pass}"));
   const shared = campaign.cardMode === "shared";
@@ -162,6 +184,26 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
           >
             Brand report
           </Link>
+          <SendUpdate
+            campaignId={id}
+            links={links.map((l) => ({ action: l.action, label: l.label, destination: l.destination }))}
+            draft={
+              draft
+                ? {
+                    message: draft.message ?? "",
+                    placement: draft.placement === "front" ? "front" : "back",
+                    linkAction: draft.linkAction,
+                    linkDestination: draft.linkDestination,
+                    tested: isPhoneTested(draft),
+                  }
+                : null
+            }
+            testPasses={testPassRows}
+            canTest={walletConfigured && authTokenDerivable()}
+            footerText={campaign.secondaryValue || "Tap for the map"}
+            targetLength={UPDATE_MESSAGE_TARGET}
+            maxLength={UPDATE_MESSAGE_MAX}
+          />
           <a
             href={`/api/export?type=wallet&campaign=${id}`}
             className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium text-ink hover:border-ink/30"

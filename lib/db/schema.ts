@@ -514,6 +514,9 @@ export const walletUpdates = pgTable(
     status: walletUpdateStatusEnum("status").notNull().default("draft"),
     // The banner text. Nullable so a later locations-only update needs no message.
     message: text("message"),
+    // Where the message sits on the pass. "back": its own row at the top of the back,
+    // nothing on the front changes. "front": it replaces the footer line on the front.
+    placement: text("placement").notNull().default("back"),
     // Optional link swap: which pass link, and where it should go from the send onward.
     // The old destination is recorded at send time so the change can be shown and undone.
     linkAction: linkActionEnum("link_action"),
