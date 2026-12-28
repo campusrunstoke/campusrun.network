@@ -14,8 +14,14 @@ const hex = (c: string | null) => {
  * a blank canvas there would overwrite the real pass on the next save. So on first open
  * we copy each existing image into an asset and save a design with it as a full-bleed
  * layer. One-time: once `design` is set this never runs again. The pass PNGs are untouched.
+ *
+ * `persist: false` is for an update's staged pass: the layers are built the same way but
+ * the campaign row is not written — the staged designer saves them on the update instead.
  */
-export async function adoptExistingArtwork(campaign: WalletCampaign): Promise<Design | null> {
+export async function adoptExistingArtwork(
+  campaign: Pick<WalletCampaign, "id" | "bgColor" | "backgroundPng" | "stripPng" | "logoPng">,
+  { persist = true }: { persist?: boolean } = {},
+): Promise<Design | null> {
   const slots = [
     ["poster", campaign.backgroundPng],
     ["banner", campaign.stripPng],
@@ -37,6 +43,8 @@ export async function adoptExistingArtwork(campaign: WalletCampaign): Promise<De
       design[slot].layers.push({ id: newId(), type: "image", assetId: asset.id, x: 0, y: 0, w, h, opacity: 1, name: `Original ${slot}` });
     }
   }
+
+  if (!persist) return design;
 
   // Only the first opener wins; a concurrent open just leaves a few unused asset rows.
   const [saved] = await db

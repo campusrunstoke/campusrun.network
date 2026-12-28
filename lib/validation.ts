@@ -271,14 +271,19 @@ export const smsProgramPatchSchema = smsProgramSchema.partial().extend({
 export const UPDATE_MESSAGE_TARGET = 60;
 export const UPDATE_MESSAGE_MAX = 120;
 
-/** PUT /api/admin/wallet/campaigns/[id]/update — the campaign's unsent update. */
-export const updateDraftSchema = z
+/** PATCH /api/admin/wallet/campaigns/[id]/updates/[updateId] — a draft's own fields. */
+export const updateEditSchema = z
   .object({
+    // The operator's name for it in the queue.
+    label: z.preprocess((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null), z.string().max(60).nullable()).default(null),
     // One line: a banner has no paragraphs, so any run of whitespace becomes a space.
+    // Empty = no banner (an update that only changes the pass).
     message: z
-      .string()
-      .transform((s) => s.replace(/\s+/g, " ").trim())
-      .pipe(z.string().min(1, "write a message").max(UPDATE_MESSAGE_MAX, `keep it under ${UPDATE_MESSAGE_MAX} characters`)),
+      .preprocess(
+        (v) => (typeof v === "string" && v.trim() !== "" ? v.replace(/\s+/g, " ").trim() : null),
+        z.string().max(UPDATE_MESSAGE_MAX, `keep the message under ${UPDATE_MESSAGE_MAX} characters`).nullable(),
+      )
+      .default(null),
     placement: z.enum(["back", "front"]).default("back"),
     linkAction: z.enum(["map", "website", "video", "shop", "giveaway"]).nullable().default(null),
     // A swapped link always goes to a secure web page.
@@ -294,4 +299,4 @@ export const updateDraftSchema = z
     path: ["linkDestination"],
   });
 
-export type UpdateDraft = z.infer<typeof updateDraftSchema>;
+export type UpdateEditInput = z.infer<typeof updateEditSchema>;

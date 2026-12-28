@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { walletCampaigns, walletCards, walletLinks } from "@/lib/db/schema";
 import { requireAdmin } from "@/lib/auth/session";
 import { designSchema, type DesignSave } from "@/lib/validation";
+import { campaignDesignFields } from "@/lib/wallet/staged";
 import { adoptExistingArtwork } from "@/lib/wallet/adopt";
 import { walletConfig } from "@/lib/wallet/config";
 import AdminShell from "../../../AdminShell";
@@ -32,23 +33,7 @@ export default async function DesignPage({ params }: { params: Promise<{ id: str
   const design = campaign.design ?? (await adoptExistingArtwork(campaign));
   const parsed = designSchema.safeParse(design);
 
-  const fields: DesignSave["fields"] = {
-    passStyle: campaign.passStyle === "poster" ? "poster" : "coupon",
-    headerText: campaign.headerText,
-    organizationName: campaign.organizationName,
-    hideHeaderText: campaign.hideHeaderText,
-    offerLabel: campaign.offerLabel,
-    offerValue: campaign.offerValue,
-    secondaryLabel: campaign.secondaryLabel,
-    secondaryValue: campaign.secondaryValue,
-    terms: campaign.terms,
-    textAlign: (["left", "center", "right"].includes(campaign.textAlign) ? campaign.textAlign : "left") as "left" | "center" | "right",
-    fgColor: campaign.fgColor || "rgb(255, 255, 255)",
-    bgColor: campaign.bgColor || "rgb(0, 59, 92)",
-    labelColor: campaign.labelColor || "rgb(200, 220, 235)",
-    suppressHeaderDarkening: campaign.suppressHeaderDarkening,
-    showBarcode: campaign.showBarcode,
-  };
+  const fields = campaignDesignFields(campaign);
 
   return (
     <AdminShell name={admin.name} role={admin.role}>

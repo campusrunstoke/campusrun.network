@@ -53,6 +53,7 @@ export default function DesignStudio({
   existing,
   hasCards,
   defaultSender,
+  staging,
 }: {
   campaignId: string;
   brand: string;
@@ -63,7 +64,14 @@ export default function DesignStudio({
   existing: { poster: boolean; banner: boolean; logo: boolean };
   hasCards: boolean;
   defaultSender: string;
+  // Set when the designer is editing an update's STAGED pass rather than the live one:
+  // every save then goes to the update, and the live campaign is never written.
+  staging?: { updateId: string; label: string };
 }) {
+  const saveBase = staging
+    ? `/api/admin/wallet/campaigns/${campaignId}/updates/${staging.updateId}`
+    : `/api/admin/wallet/campaigns/${campaignId}`;
+  const backHref = staging ? `/admin/wallet/${campaignId}?update=${staging.updateId}` : `/admin/wallet/${campaignId}`;
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("artwork");
   const [board, setBoard] = useState<ArtboardKey>("poster");
@@ -336,7 +344,7 @@ export default function DesignStudio({
     }
     setBusy("Saving…");
     try {
-      const res = await fetch(`/api/admin/wallet/campaigns/${campaignId}/design`, {
+      const res = await fetch(`${saveBase}/design`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ design, fields, links: links.map((l) => ({ ...l, destination: l.destination.trim() })) }),
@@ -357,18 +365,23 @@ export default function DesignStudio({
         const toBlob = (type: string, q?: number) => new Promise<Blob>((r) => c.toBlob((b) => r(b!), type, q));
         let blob = await toBlob("image/png");
         if (blob.size > 3_800_000) blob = await toBlob("image/jpeg", 0.95);
-        const up = await fetch(`/api/admin/wallet/campaigns/${campaignId}/artwork/${k}`, { method: "PUT", body: blob });
+        const up = await fetch(`${saveBase}/artwork/${k}`, { method: "PUT", body: blob });
         if (!up.ok) throw new Error(`couldn't save the ${k} image`);
       }
       if (logoDirty && design.logoAssetId) {
         const logo = await (await fetch(assetUrl(design.logoAssetId))).blob();
-        const up = await fetch(`/api/admin/wallet/campaigns/${campaignId}/artwork/logo`, { method: "PUT", body: logo });
+        const up = await fetch(`${saveBase}/artwork/logo`, { method: "PUT", body: logo });
         if (!up.ok) throw new Error("couldn't save the logo");
         setLogoDirty(false);
       }
       setDirty(false);
       setTest(null);
-      setMsg({ kind: "ok", text: "Saved. New passes use this design now — test it on your phone." });
+      setMsg({
+        kind: "ok",
+        text: staging
+          ? "Saved to this update. The live pass hasn't changed. Go back to the update to send it to your phone."
+          : "Saved. New passes use this design now — test it on your phone.",
+      });
       router.refresh();
     } catch (e) {
       setMsg({ kind: "err", text: e instanceof Error ? e.message : "Save failed." });
@@ -387,7 +400,7 @@ export default function DesignStudio({
     setTest({ url: json.url, qr: json.qr });
   }
 
-  const logoUrl = design.logoAssetId ? assetUrl(design.logoAssetId) : existing.logo ? `/api/admin/wallet/campaigns/${campaignId}/artwork/logo` : null;
+  const logoUrl = design.logoAssetId ? assetUrl(design.logoAssetId) : existing.logo ? `${saveBase}/artwork/logo` : null;
   const { w: BW, h: BH } = ARTBOARDS[board];
 
   /* --------------------------------- layout ---------------------------------- */
@@ -396,18 +409,29 @@ export default function DesignStudio({
       {/* top bar */}
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <Link href={`/admin/wallet/${campaignId}`} className="text-xs font-medium text-muted hover:text-ink">← Back to campaign</Link>
-          <h1 className="mt-1 font-display text-2xl font-bold tracking-[-0.01em] text-ink">Pass designer</h1>
-          <p className="text-sm text-muted"><span className="font-semibold text-ink">{brand}</span> · {name}</p>
+          <Link href={backHref} className="text-xs font-medium text-muted hover:text-ink">{staging ? "← Back to the update" : "← Back to campaign"}</Link>
+          <h1 className="mt-1 font-display text-2xl font-bold tracking-[-0.01em] text-ink">{staging ? "Staged pass" : "Pass designer"}</h1>
+          <p className="text-sm text-muted">
+            <span className="font-semibold text-ink">{brand}</span> · {name}
+            {staging && <> · update “{staging.label}”</>}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {dirty ? <span className="text-xs font-medium text-amber-700">Unsaved changes</span> : <span className="text-xs text-muted">All changes saved</span>}
           <Btn onClick={undo} disabled={!canUndo} title="Undo (⌘Z)">↶ Undo</Btn>
           <button onClick={save} disabled={Boolean(busy) || !dirty} className="h-10 rounded-full bg-gold px-5 text-sm font-bold text-ink-deep hover:bg-gold-deep disabled:opacity-40">
-            {busy === "Saving…" ? "Saving…" : "Save & publish"}
+            {busy === "Saving…" ? "Saving…" : staging ? "Save to this update" : "Save & publish"}
           </button>
         </div>
       </div>
+
+      {staging && (
+        <div className="mb-4 rounded-2xl border border-gold bg-gold/10 px-4 py-3 text-sm text-ink">
+          <span className="font-semibold">You&apos;re editing a staged copy of the pass.</span>{" "}
+          Nothing here changes the live pass, new taps
+          or anyone&apos;s Wallet. It becomes the live pass only if this update is pushed.
+        </div>
+      )}
 
       {msg && (
         <div className={`mb-4 rounded-2xl border px-4 py-3 text-sm ${msg.kind === "ok" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-red-200 bg-red-50 text-red-800"}`}>
@@ -453,7 +477,7 @@ export default function DesignStudio({
                   <Btn kind="ink" onClick={addImage}>+ Image</Btn>
                   <Btn kind="ink" onClick={addText}>+ Text</Btn>
                   <Btn kind="ink" onClick={addGlow}>+ Glow</Btn>
-                  {initialDesign === null && (existing.poster || existing.banner) && (
+                  {!staging && initialDesign === null && (existing.poster || existing.banner) && (
                     <Btn onClick={importCurrent} title="Bring in the artwork this campaign already has">Start from current artwork</Btn>
                   )}
                 </div>
@@ -542,7 +566,22 @@ export default function DesignStudio({
 
           {tab === "links" && <LinksPanel links={links} onChange={(l) => { setLinks(l); setDirty(true); }} />}
 
-          {tab === "test" && (
+          {tab === "test" && staging && (
+            <div className="space-y-4">
+              <Panel title="Test on your phone" hint="A staged pass is tested from its update, on your test pass.">
+                {dirty && <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">You have unsaved changes — save first so the test includes them.</p>}
+                <ol className="list-decimal space-y-1.5 pl-4 text-sm text-ink">
+                  <li>Save this design to the update.</li>
+                  <li>Go back to the update and press <b>Send to my phone</b>.</li>
+                  <li>Your test pass changes to this exact design, with the update&apos;s banner.</li>
+                </ol>
+                <div className="mt-3"><Link href={backHref} className="text-sm font-semibold text-ink underline underline-offset-4">Back to the update →</Link></div>
+              </Panel>
+              <PassPreview wide posterUrl={previews.poster} bannerUrl={previews.banner} logoUrl={logoUrl} brand={brand} fields={fields} links={links} />
+            </div>
+          )}
+
+          {tab === "test" && !staging && (
             <div className="space-y-4">
               <Panel title="Test on your phone" hint="Builds a real Apple Wallet pass from the last saved version. Test passes never count toward results.">
                 {dirty && <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">You have unsaved changes — save first so the test pass includes them.</p>}

@@ -1,18 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
-import sharp from "sharp";
 import { db } from "@/lib/db";
 import { walletCampaigns } from "@/lib/db/schema";
 import { getCurrentAdmin } from "@/lib/auth/session";
-import { ARTBOARDS } from "@/lib/wallet/design";
+import { ARTWORK_COLUMN as COLUMN, ARTWORK_MAX_BYTES as MAX_BYTES, ARTWORK_SLOTS as SLOTS, normalizeArtwork, type ArtworkSlot as Slot } from "@/lib/wallet/artwork";
 
 export const runtime = "nodejs";
 
 type Ctx = { params: Promise<{ id: string; slot: string }> };
-const SLOTS = ["poster", "banner", "logo"] as const;
-type Slot = (typeof SLOTS)[number];
-const COLUMN = { poster: "backgroundPng", banner: "stripPng", logo: "logoPng" } as const;
-const MAX_BYTES = 4_000_000;
 
 async function guard(ctx: Ctx) {
   if (!(await getCurrentAdmin())) return { error: NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 }) };
@@ -51,31 +46,8 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
   }
 
   try {
-    if (slot === "logo") {
-      const trimmed = await sharp(body).trim().toBuffer().catch(() => body); // trim fails on a blank image
-      const logo = await sharp(trimmed)
-        .resize({ width: 480, height: 150, fit: "inside", withoutEnlargement: false })
-        .png()
-        .toBuffer();
-      const mark = await sharp(trimmed).resize({ width: 74, height: 74, fit: "inside" }).png().toBuffer();
-      const icon = await sharp({
-        create: { width: 87, height: 87, channels: 4, background: campaign.bgColor || "#003B5C" },
-      })
-        .composite([{ input: mark, gravity: "center" }])
-        .png()
-        .toBuffer();
-      await db
-        .update(walletCampaigns)
-        .set({ logoPng: logo.toString("base64"), iconPng: icon.toString("base64") })
-        .where(eq(walletCampaigns.id, campaign.id));
-    } else {
-      const { w, h } = ARTBOARDS[slot];
-      const png = await sharp(body).resize(w, h, { fit: "cover" }).png({ compressionLevel: 9 }).toBuffer();
-      await db
-        .update(walletCampaigns)
-        .set({ [COLUMN[slot]]: png.toString("base64") })
-        .where(eq(walletCampaigns.id, campaign.id));
-    }
+    const columns = await normalizeArtwork(slot, body, campaign.bgColor);
+    await db.update(walletCampaigns).set(columns).where(eq(walletCampaigns.id, campaign.id));
   } catch {
     return NextResponse.json({ ok: false, error: "couldn't read that image" }, { status: 422 });
   }

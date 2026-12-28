@@ -235,8 +235,9 @@ export const walletEventTypeEnum = pgEnum("wallet_event_type", [
 ]);
 
 /**
- * A Send update's life: written (draft) → saved for the brand to approve (ready) →
- * going out (sending) → sent. "sending" is the lock that makes a send happen once.
+ * A Send update's life: being written (draft) → locked and queued, ready to push on
+ * demand (standby) → going out (sending) → sent. "sending" is the lock that makes a push
+ * happen once. "ready" is an earlier name for standby and is no longer written.
  */
 export const walletUpdateStatusEnum = pgEnum("wallet_update_status", [
   "draft",
@@ -244,6 +245,7 @@ export const walletUpdateStatusEnum = pgEnum("wallet_update_status", [
   "sending",
   "sent",
   "discarded",
+  "standby",
 ]);
 
 export const deviceTypeEnum = pgEnum("device_type", ["ios", "android", "other"]);
@@ -300,6 +302,12 @@ export const walletCampaigns = pgTable(
     // can carry the brand's name. Null → the site-wide default ("Campus Run"). A pass
     // already in a Wallet keeps the name it was issued with until it is next re-signed.
     organizationName: text("organization_name"),
+    // The message from the last update that was pushed, and where it sits on the pass
+    // ("back" | "front"). Part of the live pass from that push onward, for every holder
+    // and every new tap. Null until an update has been pushed — drafts, tested and
+    // standby updates never write here.
+    updateMessage: text("update_message"),
+    updatePlacement: text("update_placement"),
     // Layout controls. Apple allows no custom fonts in pass text, so brand typography
     // lives in the logo and artwork images; these only steer Apple's own fields.
     textAlign: text("text_align").notNull().default("left"), // left | center | right
@@ -512,7 +520,9 @@ export const walletUpdates = pgTable(
       .notNull()
       .references(() => walletCampaigns.id, { onDelete: "cascade" }),
     status: walletUpdateStatusEnum("status").notNull().default("draft"),
-    // The banner text. Nullable so a later locations-only update needs no message.
+    // The operator's own name for it in the queue ("Finals week", "Instagram post").
+    label: text("label"),
+    // The banner text. Null = no banner: the update only changes the pass (a silent update).
     message: text("message"),
     // Where the message sits on the pass. "back": its own row at the top of the back,
     // nothing on the front changes. "front": it replaces the footer line on the front.
@@ -537,18 +547,41 @@ export const walletUpdates = pgTable(
     pushFailed: integer("push_failed"),
     pushGone: integer("push_gone"), // Apple said 410: token no longer valid
   },
-  (t) => [
-    index("wallet_updates_campaign_created_idx").on(t.campaignId, t.createdAt),
-    // One unsent update per campaign. Also the backstop against two people deploying at
-    // once: only one row per campaign can ever be on its way out.
-    uniqueIndex("wallet_updates_one_open_per_campaign_uq")
-      .on(t.campaignId)
-      .where(sql`${t.status} in ('draft', 'ready', 'sending')`),
-  ],
+  // A campaign can queue any number of updates. What stops two going out at once is the
+  // push itself: it locks the campaign row and refuses while another is "sending".
+  (t) => [index("wallet_updates_campaign_created_idx").on(t.campaignId, t.createdAt)],
 );
 
 export type WalletUpdate = typeof walletUpdates.$inferSelect;
 export type NewWalletUpdate = typeof walletUpdates.$inferInsert;
+
+/**
+ * An update's staged pass: a full copy of everything the designer controls — wording,
+ * colours, artwork, links — edited on the update and nowhere else. The live campaign is
+ * not touched while this exists; a test pass can be built from it; and pushing the update
+ * is what copies it onto the campaign. No row = the update leaves the pass as it is.
+ *
+ * Kept in its own table because the artwork is large: listing updates never loads it.
+ */
+export const walletUpdatePasses = pgTable("wallet_update_passes", {
+  updateId: uuid("update_id")
+    .primaryKey()
+    .references(() => walletUpdates.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  design: jsonb("design"), // the designer's editable layers
+  fields: jsonb("fields").notNull(), // wording, colours, layout switches
+  links: jsonb("links").notNull(), // every pass link: action, label, destination, button type
+  backgroundPng: text("background_png"),
+  stripPng: text("strip_png"),
+  logoPng: text("logo_png"),
+  iconPng: text("icon_png"),
+  // What the live pass looked like when this copy was taken. If the live pass changes
+  // afterwards, pushing this update would put the older version back — worth a warning.
+  baseFingerprint: text("base_fingerprint"),
+});
+
+export type WalletUpdatePass = typeof walletUpdatePasses.$inferSelect;
 
 /**
  * Who an update went to: one row per pass and device, frozen at the moment of sending,

@@ -3,11 +3,10 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { passes, walletCampaigns } from "@/lib/db/schema";
 import { authTokenDerivable, passAuthToken } from "@/lib/wallet/ids";
-import { campaignLinks } from "@/lib/wallet/events";
 import { buildPass } from "@/lib/wallet/pass";
 import { walletConfigured } from "@/lib/wallet/config";
 import { siteUrl } from "@/lib/campaigns";
-import { passUpdateContent } from "@/lib/wallet/updates";
+import { passBuildInputs } from "@/lib/wallet/updates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,9 +27,9 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ serial: st
   if (!campaign?.active || !walletConfigured || !authTokenDerivable()) return webPass;
 
   try {
-    const links = await campaignLinks(campaign.id);
-    const buffer = await buildPass({ serial, cardId: pass.cardId }, campaign, passAuthToken(serial), links, {
-      update: await passUpdateContent(pass),
+    const inputs = await passBuildInputs(pass, campaign);
+    const buffer = await buildPass({ serial, cardId: pass.cardId }, inputs.campaign, passAuthToken(serial), inputs.links, {
+      update: inputs.update,
     });
     return new Response(new Uint8Array(buffer), {
       headers: {
