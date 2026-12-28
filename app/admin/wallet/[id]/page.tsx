@@ -21,7 +21,9 @@ import {
   giveawayStats,
   offerStats,
 } from "@/lib/wallet/stats";
-import { isPhoneTested, openUpdate, testPasses, updateAudience } from "@/lib/wallet/updates";
+import { isPhoneTested, listUpdates, testPasses, updateAudience } from "@/lib/wallet/updates";
+import { liveSendingEnabled } from "@/lib/wallet/push";
+import { liveFingerprint } from "@/lib/wallet/staged";
 import { walletConfigured } from "@/lib/wallet/config";
 import { authTokenDerivable } from "@/lib/wallet/ids";
 import { UPDATE_MESSAGE_MAX, UPDATE_MESSAGE_TARGET } from "@/lib/validation";
@@ -30,7 +32,7 @@ import { cardUrl } from "@/lib/wallet/cards";
 import AdminShell from "../../AdminShell";
 import TapsChart from "./TapsChart";
 import CampaignTools from "./CampaignTools";
-import SendUpdate from "./SendUpdate";
+import SendUpdate, { type UpdateItem } from "./SendUpdate";
 import OfferPageEditor from "./OfferPageEditor";
 import { offerPageSchema } from "@/lib/offer";
 import { siteUrl } from "@/lib/campaigns";
@@ -44,14 +46,22 @@ const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const pacific = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 const fmt = (d: Date) => pacific.format(d).replace(",", "");
 
-export default async function WalletCampaignPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function WalletCampaignPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ update?: string }>;
+}) {
   const admin = await requireAdmin();
   const { id } = await params;
+  // ?update={id} opens the Send update panel on that update (the designer links back here).
+  const { update: openUpdateId } = await searchParams;
 
   const [campaign] = await db.select().from(walletCampaigns).where(eq(walletCampaigns.id, id)).limit(1);
   if (!campaign) notFound();
 
-  const [funnel, devices, actions, stores, methods, byHour, byDow, installs, series, events, cards, links, storeRows, passRows, leaderboard, giveaway, offer, audience, draft, testRows] =
+  const [funnel, devices, actions, stores, methods, byHour, byDow, installs, series, events, cards, links, storeRows, passRows, leaderboard, giveaway, offer, audience, updateRows, testRows] =
     await Promise.all([
       campaignFunnel(id),
       deviceSplit(id),
@@ -71,7 +81,7 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
       giveawayStats(id),
       offerStats(id),
       updateAudience(id),
-      openUpdate(id),
+      listUpdates(id),
       testPasses(id),
     ]);
   // The operator's own test passes, with a QR for the one they'd add to their phone.
@@ -86,10 +96,31 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
         qr: live ? await QRCode.toDataURL(url, { margin: 1, width: 360, color: { dark: "#003B5C", light: "#FFFFFF" } }) : null,
         status: p.status,
         devices: p.devices,
-        showingUpdate: p.showingUpdate,
+        showing: p.showing,
       };
     }),
   );
+  // An update's staged pass is a copy of the live pass taken at one moment. If the live
+  // pass has changed since, pushing that update would put the older version back.
+  const liveNow = updateRows.some((u) => u.staged) ? liveFingerprint(campaign, links) : null;
+  const updateItems: UpdateItem[] = updateRows.map((u) => ({
+    id: u.id,
+    label: u.label || "Untitled update",
+    status: u.status === "ready" ? "standby" : (u.status as UpdateItem["status"]),
+    message: u.message ?? "",
+    placement: u.placement === "front" ? "front" : "back",
+    linkAction: u.linkAction,
+    linkDestination: u.linkDestination,
+    tested: isPhoneTested(u),
+    staged: u.staged,
+    stale: Boolean(u.staged && u.baseFingerprint && liveNow && u.baseFingerprint !== liveNow),
+    when: fmt(u.sentAt ?? u.updatedAt),
+    audience: u.audienceAtSend,
+    pushOk: u.pushOk,
+    pushFailed: u.pushFailed,
+    pushGone: u.pushGone,
+  }));
+  const standby = updateItems.filter((u) => u.status === "standby");
   const offerPage = offerPageSchema.safeParse(campaign.offerPage);
   const offerLinked = links.some((l) => l.destination.includes("/offer/{pass}"));
   const shared = campaign.cardMode === "shared";
@@ -187,22 +218,15 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
           <SendUpdate
             campaignId={id}
             links={links.map((l) => ({ action: l.action, label: l.label, destination: l.destination }))}
-            draft={
-              draft
-                ? {
-                    message: draft.message ?? "",
-                    placement: draft.placement === "front" ? "front" : "back",
-                    linkAction: draft.linkAction,
-                    linkDestination: draft.linkDestination,
-                    tested: isPhoneTested(draft),
-                  }
-                : null
-            }
+            updates={updateItems}
             testPasses={testPassRows}
             canTest={walletConfigured && authTokenDerivable()}
             footerText={campaign.secondaryValue || "Tap for the map"}
             targetLength={UPDATE_MESSAGE_TARGET}
             maxLength={UPDATE_MESSAGE_MAX}
+            liveSending={liveSendingEnabled()}
+            audience={audience.passes}
+            initialUpdateId={typeof openUpdateId === "string" ? openUpdateId : null}
           />
           <a
             href={`/api/export?type=wallet&campaign=${id}`}
@@ -246,6 +270,26 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
             </li>
           ))}
         </ol>
+        {standby.length > 0 && (
+          <div className="mt-4">
+            <h3 className="mb-2 text-xs font-semibold text-muted">Updates in Standby — locked, tested and ready to push</h3>
+            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {standby.map((u) => (
+                <li key={u.id}>
+                  <Link href={`/admin/wallet/${id}?update=${u.id}`} className="block h-full rounded-2xl border border-gold bg-gold/10 p-3 hover:bg-gold/20">
+                    <div className="text-sm font-semibold text-ink">{u.label}</div>
+                    <p className="mt-1 text-xs leading-relaxed text-ink/80">{u.message ? `“${u.message}”` : "No banner — pass changes only"}</p>
+                    <p className="mt-1.5 text-[11px] leading-snug text-muted">
+                      {[u.staged ? "own pass design" : null, u.linkAction ? "link change" : null, `would reach ${audience.passes}`, `locked ${u.when}`]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </Section>
 
       {/* 2 · results — every % is "of people reached" (distinct cards tapped), one honest denominator */}
@@ -391,6 +435,7 @@ export default async function WalletCampaignPage({ params }: { params: Promise<{
                       <td className="py-2 pr-4 text-muted">
                         {e.type === "click" && linkName(e.action, links)}
                         {e.type === "redemption" && `${e.storeName ?? "?"}${e.amount ? ` · $${e.amount}` : ""} · ${e.method}`}
+                        {e.type === "update_sent" && updateSentText(e.meta)}
                       </td>
                     </tr>
                   ))}
@@ -413,6 +458,13 @@ const EVENT_NAME: Record<string, string> = {
   click: "Link tapped",
   redemption: "Redeemed",
 };
+
+/** "Update sent" in the Activity log: what went out, and to how many people. */
+function updateSentText(meta: unknown) {
+  const m = (meta ?? {}) as { label?: string | null; message?: string | null; audience?: number };
+  const what = m.message ? `“${m.message}”` : m.label || "Pass changes";
+  return `${what} · ${m.audience ?? 0} ${m.audience === 1 ? "person" : "people"}`;
+}
 
 function linkName(action: string | null, links: { action: string; label: string | null }[]) {
   if (!action) return "—";

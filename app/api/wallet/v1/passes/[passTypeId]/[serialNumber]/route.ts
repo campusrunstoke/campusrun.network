@@ -5,9 +5,8 @@ import { walletCampaigns } from "@/lib/db/schema";
 import { authenticatePass } from "@/lib/wallet/apple-auth";
 import { buildPass } from "@/lib/wallet/pass";
 import { walletConfigured } from "@/lib/wallet/config";
-import { campaignLinks } from "@/lib/wallet/events";
 import { notModifiedSince, passLastModified } from "@/lib/wallet/web-service";
-import { passUpdateContent } from "@/lib/wallet/updates";
+import { passBuildInputs } from "@/lib/wallet/updates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -51,8 +50,10 @@ export async function GET(req: NextRequest, ctx: { params: Params }) {
   if (!campaign) return new NextResponse(null, { status: 404 });
 
   try {
-    const links = await campaignLinks(campaign.id);
-    const buffer = await buildPass(pass, campaign, token, links, { update: await passUpdateContent(pass) });
+    // A pass a person holds is built from the live campaign. Only an operator's test
+    // pass is built from the update it was sent as a test.
+    const inputs = await passBuildInputs(pass, campaign);
+    const buffer = await buildPass(pass, inputs.campaign, token, inputs.links, { update: inputs.update });
     return new Response(new Uint8Array(buffer), {
       status: 200,
       headers: {

@@ -5,10 +5,10 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
-import { isPushToken, sendApns, summarizePush } from "@/lib/wallet/push";
-import { footerWithUpdate, updateBackRow } from "@/lib/wallet/pass";
-import { isPhoneTested } from "@/lib/wallet/updates";
-import { updateDraftSchema, UPDATE_MESSAGE_MAX } from "@/lib/validation";
+import { isPushToken, LIVE_SENDING, liveSendingEnabled, pushToUpdateAudience, sendApns, summarizePush } from "@/lib/wallet/push";
+import { campaignUpdateContent, footerWithUpdate, updateBackRow } from "@/lib/wallet/pass";
+import { hasContent, isPhoneTested, pushStandbyUpdate, updateErrorStatus } from "@/lib/wallet/updates";
+import { updateEditSchema, UPDATE_MESSAGE_MAX } from "@/lib/validation";
 
 const TOKEN_OK = "a".repeat(64);
 const TOKEN_GONE = "b".repeat(64);
@@ -142,11 +142,12 @@ describe("sendApns", () => {
 });
 
 /**
- * The safety rail for this stage of the build: pushes can only be aimed at a test pass.
- * If someone adds another way to reach Apple, or a second caller of the sender, this
- * fails and the change has to be made on purpose.
+ * The safety rails. Pushes reach Apple from one function with exactly two callers: the
+ * test-pass push, and the audience push — which is switched off. If someone adds another
+ * way to reach Apple, another caller, or flips the switch, these fail and the change has
+ * to be made on purpose.
  */
-describe("push safety rail", () => {
+describe("push safety rails", () => {
   const root = join(__dirname, "../..");
   const sources: string[] = [];
   const walk = (dir: string) => {
@@ -160,31 +161,109 @@ describe("push safety rail", () => {
   walk(join(root, "lib"));
   const pushFile = join(root, "lib/wallet/push.ts");
   const read = (p: string) => readFileSync(p, "utf8");
+  const code = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const rel = (p: string) => p.replace(root, "");
+
+  it("live sending is OFF: the app is in Test mode", () => {
+    expect(LIVE_SENDING).toBe(false);
+  });
+
+  it("in production nothing but the code switch can turn live sending on", () => {
+    const env = process.env as Record<string, string | undefined>;
+    const before = { node: env.NODE_ENV, dev: env.WALLET_LIVE_SENDING_DEV };
+    try {
+      env.NODE_ENV = "production";
+      env.WALLET_LIVE_SENDING_DEV = "1";
+      expect(liveSendingEnabled()).toBe(false);
+      env.NODE_ENV = "development";
+      expect(liveSendingEnabled()).toBe(true); // a developer's local rehearsal only
+      delete env.WALLET_LIVE_SENDING_DEV;
+      expect(liveSendingEnabled()).toBe(false);
+    } finally {
+      env.NODE_ENV = before.node;
+      if (before.dev === undefined) delete env.WALLET_LIVE_SENDING_DEV;
+      else env.WALLET_LIVE_SENDING_DEV = before.dev;
+    }
+  });
+
+  it("with live sending off, pushing refuses before it touches the database or Apple", async () => {
+    // No database is configured in unit tests: reaching it would throw a different error.
+    const sent: string[][] = [];
+    const spy = async (tokens: string[]) => {
+      sent.push(tokens);
+      return [];
+    };
+    await expect(pushToUpdateAudience("00000000-0000-4000-8000-000000000000", spy)).rejects.toThrow(/isn't switched on/);
+    await expect(
+      pushStandbyUpdate("00000000-0000-4000-8000-000000000000", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"),
+    ).rejects.toMatchObject({ code: "live_off" });
+    expect(sent).toEqual([]);
+    expect(updateErrorStatus("live_off")).toBe(403);
+  });
 
   it("only lib/wallet/push.ts knows Apple's push service or calls the sender", () => {
     const offenders = sources.filter((p) => p !== pushFile && /push\.apple\.com|sendApns\s*\(|node:http2/.test(read(p)));
-    expect(offenders.map((p) => p.replace(root, ""))).toEqual([]);
+    expect(offenders.map(rel)).toEqual([]);
   });
 
-  it("the only function that pushes selects test passes and nothing else", () => {
+  it("the sender has exactly two callers: the test-pass push and the gated audience push", () => {
     const src = read(pushFile);
     const exported = [...src.matchAll(/export (?:async )?function (\w+)/g)].map((m) => m[1]);
-    expect(exported.sort()).toEqual(["pushToTestPass", "sendApns", "summarizePush"]);
-    const body = src.slice(src.indexOf("export async function pushToTestPass"));
-    expect(body).toContain("eq(passes.isTest, true)");
-    // Outside comments the sender appears twice: where it is defined, and as the default
-    // sender of pushToTestPass. A third mention is a second caller.
-    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-    expect(code.match(/\bsendApns\b/g)?.length).toBe(2);
+    expect(exported.sort()).toEqual(["liveSendingEnabled", "pushToTestPass", "pushToUpdateAudience", "sendApns", "summarizePush"]);
+    // Outside comments: its definition, plus being the default sender of the two push functions.
+    expect(code(src).match(/\bsendApns\b/g)?.length).toBe(3);
+
+    const testPush = src.slice(src.indexOf("export async function pushToTestPass"), src.indexOf("const PUSH_BATCH"));
+    expect(testPush).toContain("eq(passes.isTest, true)");
+
+    const audiencePush = code(src.slice(src.indexOf("export async function pushToUpdateAudience")));
+    // The gate is the first statement, before any query or send.
+    expect(audiencePush.indexOf("if (!liveSendingEnabled()) throw new LiveSendingOffError();")).toBeGreaterThan(-1);
+    expect(audiencePush.indexOf("if (!liveSendingEnabled())")).toBeLessThan(audiencePush.indexOf("await db"));
+    expect(audiencePush).toContain("eq(passes.isTest, false)");
   });
 
-  it("no route can send an update to real pass holders yet", () => {
-    const routes = sources.filter((p) => p.includes("/app/api/")).map((p) => p.replace(root, ""));
-    const updateRoutes = routes.filter((p) => p.includes("/update/") || p.includes("/test-pass/"));
+  it("the audience push and the promote-to-live step are reachable from one route only", () => {
+    const callers = (pattern: RegExp, home: string) => sources.filter((p) => !p.endsWith(home) && pattern.test(code(read(p)))).map(rel);
+    expect(callers(/\bpushToUpdateAudience\s*\(/, "lib/wallet/push.ts")).toEqual(["/lib/wallet/updates.ts"]);
+    expect(callers(/\bpushStandbyUpdate\s*\(/, "lib/wallet/updates.ts")).toEqual([
+      "/app/api/admin/wallet/campaigns/[id]/updates/[updateId]/push/route.ts",
+    ]);
+    // …and that route gives it no way around the switch: campaign, update, who pressed it.
+    const route = code(read(join(root, "app/api/admin/wallet/campaigns/[id]/updates/[updateId]/push/route.ts")));
+    expect(route).toContain("pushStandbyUpdate(id, updateId, who.admin.id)");
+
+    const push = code(read(join(root, "lib/wallet/updates.ts")));
+    const body = push.slice(push.indexOf("export async function pushStandbyUpdate"));
+    expect(body.indexOf("if (!liveSendingEnabled())")).toBeGreaterThan(-1);
+    expect(body.indexOf("if (!liveSendingEnabled())")).toBeLessThan(body.indexOf("db.transaction"));
+  });
+
+  it("the live campaign and its links are written by an update only inside the push", () => {
+    const src = code(read(join(root, "lib/wallet/updates.ts")));
+    const beforePush = src.slice(0, src.indexOf("export async function pushStandbyUpdate"));
+    // Drafts, staged passes, tests, Standby: none of it may write the campaign or its links.
+    expect(beforePush).not.toMatch(/\.update\(walletCampaigns\)|\.insert\(walletLinks\)|\.update\(walletLinks\)|\.delete\(walletLinks\)/);
+    // Nor may any staged-update route.
+    const stagedRoutes = sources.filter((p) => p.includes("/updates/") && p.includes("/app/"));
+    expect(stagedRoutes.length).toBeGreaterThan(5);
+    for (const p of stagedRoutes) {
+      expect(code(read(p)), rel(p)).not.toMatch(/\.(update|insert|delete)\((walletCampaigns|walletLinks)\)/);
+    }
+  });
+
+  it("the update routes are exactly the ones we expect", () => {
+    const routes = sources.filter((p) => p.includes("/app/api/")).map(rel);
+    const updateRoutes = routes.filter((p) => /\/updates?\//.test(p) || p.includes("/test-pass/"));
     expect(updateRoutes.sort()).toEqual([
       "/app/api/admin/wallet/campaigns/[id]/test-pass/route.ts",
-      "/app/api/admin/wallet/campaigns/[id]/update/route.ts",
-      "/app/api/admin/wallet/campaigns/[id]/update/test/route.ts",
+      "/app/api/admin/wallet/campaigns/[id]/updates/[updateId]/artwork/[slot]/route.ts",
+      "/app/api/admin/wallet/campaigns/[id]/updates/[updateId]/design/route.ts",
+      "/app/api/admin/wallet/campaigns/[id]/updates/[updateId]/push/route.ts",
+      "/app/api/admin/wallet/campaigns/[id]/updates/[updateId]/route.ts",
+      "/app/api/admin/wallet/campaigns/[id]/updates/[updateId]/state/route.ts",
+      "/app/api/admin/wallet/campaigns/[id]/updates/[updateId]/test/route.ts",
+      "/app/api/admin/wallet/campaigns/[id]/updates/route.ts",
     ]);
   });
 });
@@ -213,16 +292,41 @@ describe("the update message on a pass", () => {
   });
 });
 
-describe("updateDraftSchema", () => {
-  const ok = (v: unknown) => updateDraftSchema.safeParse(v);
-
-  it("takes a message alone, on one line, defaulting to the back of the pass", () => {
-    const r = ok({ message: "  Pocari is\n in  your wallet " });
-    expect(r.success && r.data).toEqual({ message: "Pocari is in your wallet", placement: "back", linkAction: null, linkDestination: null });
+describe("the campaign's live message", () => {
+  it("is nothing until an update has been pushed", () => {
+    expect(campaignUpdateContent({ updateMessage: null, updatePlacement: null })).toBeNull();
+    expect(campaignUpdateContent({ updateMessage: "   ", updatePlacement: "front" })).toBeNull();
   });
 
-  it("needs a message, and caps its length", () => {
-    expect(ok({ message: "   " }).success).toBe(false);
+  it("is the pushed message, on the back unless it was placed on the front", () => {
+    expect(campaignUpdateContent({ updateMessage: " Pocari is in your wallet ", updatePlacement: null })).toEqual({
+      message: "Pocari is in your wallet",
+      placement: "back",
+    });
+    expect(campaignUpdateContent({ updateMessage: "Hi", updatePlacement: "front" })).toEqual({ message: "Hi", placement: "front" });
+  });
+
+  it("only ever puts a change message on one field, so a push shows one banner", () => {
+    const footer = { key: "where", label: "", value: "x" };
+    for (const placement of ["back", "front"] as const) {
+      const update = { message: "Hi", placement };
+      const marked = [updateBackRow(update), footerWithUpdate(footer, update)].filter((f) => f && "changeMessage" in f);
+      expect(marked).toHaveLength(1);
+    }
+  });
+});
+
+describe("updateEditSchema", () => {
+  const ok = (v: unknown) => updateEditSchema.safeParse(v);
+
+  it("takes a message on one line, defaulting to the back of the pass", () => {
+    const r = ok({ label: " Instagram post ", message: "  Pocari is\n in  your wallet " });
+    expect(r.success && r.data).toEqual({ label: "Instagram post", message: "Pocari is in your wallet", placement: "back", linkAction: null, linkDestination: null });
+  });
+
+  it("allows no message at all (a silent, pass-only update) and caps its length", () => {
+    const silent = ok({ label: "Design refresh", message: "   " });
+    expect(silent.success && silent.data.message).toBeNull();
     expect(ok({ message: "x".repeat(UPDATE_MESSAGE_MAX) }).success).toBe(true);
     expect(ok({ message: "x".repeat(UPDATE_MESSAGE_MAX + 1) }).success).toBe(false);
   });
@@ -238,8 +342,22 @@ describe("updateDraftSchema", () => {
   });
 });
 
+describe("hasContent", () => {
+  const none = { message: null, linkAction: null, linkDestination: null };
+  it("is false for an update that would change nothing", () => {
+    expect(hasContent(none, false)).toBe(false);
+    expect(hasContent({ ...none, message: "  " }, false)).toBe(false);
+    expect(hasContent({ ...none, linkAction: "website" }, false)).toBe(false);
+  });
+  it("is true for a banner, a staged pass or a complete link swap", () => {
+    expect(hasContent({ ...none, message: "Hi" }, false)).toBe(true);
+    expect(hasContent(none, true)).toBe(true);
+    expect(hasContent({ ...none, linkAction: "website", linkDestination: "https://example.com" }, false)).toBe(true);
+  });
+});
+
 describe("isPhoneTested", () => {
-  it("holds only for the exact wording that was sent to a test phone", () => {
+  it("holds only for the exact version that was sent to a test phone", () => {
     expect(isPhoneTested({ revision: 1, testedRevision: null })).toBe(false);
     expect(isPhoneTested({ revision: 3, testedRevision: 3 })).toBe(true);
     expect(isPhoneTested({ revision: 4, testedRevision: 3 })).toBe(false); // edited since

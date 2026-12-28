@@ -1,7 +1,7 @@
 import http2 from "node:http2";
 import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { passRegistrations, passes, walletCampaigns } from "@/lib/db/schema";
+import { passRegistrations, passes, walletCampaigns, walletUpdateDeliveries } from "@/lib/db/schema";
 import { walletConfig, WalletNotConfiguredError } from "./config";
 
 /**
@@ -12,13 +12,41 @@ import { walletConfig, WalletNotConfiguredError } from "./config";
  * It is authenticated with the same certificate that signs the passes, and Apple only
  * accepts pass pushes on its production service.
  *
- * SAFETY: `sendApns` is the only code in this app that talks to Apple's push service, and
- * the only thing that calls it is `pushToTestPass`, whose query can return nothing but
- * registrations of a pass flagged is_test. There is no way from here to reach a pass a
- * real person holds. (tests/unit/wallet-push.test.ts fails if another caller appears.)
+ * SAFETY: `sendApns` is the only code in this app that talks to Apple's push service. It
+ * has two callers and no others (tests/unit/wallet-push.test.ts fails if one appears):
+ *   • `pushToTestPass` — its query can return nothing but registrations of a pass flagged
+ *     is_test. This is "Send to my phone".
+ *   • `pushToUpdateAudience` — the real audience of a pushed update. It refuses to run
+ *     unless live sending is on, and LIVE_SENDING below is false. While it is false there
+ *     is no way from this app to reach a pass a real person holds.
  */
 
 const APNS_PRODUCTION = "https://api.push.apple.com";
+
+/**
+ * THE SWITCH for sending updates to real pass holders. While false the app is in Test
+ * mode: updates can be written, staged, tested on a test pass and locked into Standby,
+ * but pushing one is refused before anything is changed or sent. Turning this on is a
+ * deliberate, reviewed code change — not a setting.
+ */
+export const LIVE_SENDING = false;
+
+/**
+ * Whether pushing to pass holders is allowed right now. In production this is exactly
+ * LIVE_SENDING. Outside production a developer can rehearse the push path against a
+ * local stand-in for Apple; production ignores that variable.
+ */
+export function liveSendingEnabled(): boolean {
+  if (LIVE_SENDING) return true;
+  return process.env.NODE_ENV !== "production" && process.env.WALLET_LIVE_SENDING_DEV === "1";
+}
+
+export class LiveSendingOffError extends Error {
+  constructor() {
+    super("Sending to pass holders isn't switched on");
+    this.name = "LiveSendingOffError";
+  }
+}
 
 export type ApnsResult = {
   status: number | null; // Apple's HTTP status; null = we never got an answer
@@ -190,4 +218,91 @@ export async function pushToTestPass(
       reason: results[i]?.reason ?? null,
     })),
   };
+}
+
+/** Apple accepts many pushes on one connection; this keeps each batch comfortably small. */
+const PUSH_BATCH = 200;
+
+/**
+ * Push a PUSHED update to its audience: every device recorded for it at the moment of
+ * pushing (wallet_update_deliveries) that hasn't been answered yet. Records Apple's
+ * answer per device, marks dead tokens, and never stops halfway because one device failed.
+ *
+ * Refuses to run unless live sending is on — checked here as well as by the caller, so
+ * no other path can reach a real pass holder while the app is in Test mode.
+ */
+export async function pushToUpdateAudience(
+  updateId: string,
+  send: (tokens: string[], topic: string) => Promise<ApnsResult[]> = sendApns,
+): Promise<PushSummary> {
+  if (!liveSendingEnabled()) throw new LiveSendingOffError();
+
+  const rows = await db
+    .select({
+      deliveryId: walletUpdateDeliveries.id,
+      registrationId: passRegistrations.id,
+      token: passRegistrations.pushToken,
+      topic: walletCampaigns.passTypeIdentifier,
+    })
+    .from(walletUpdateDeliveries)
+    .innerJoin(passes, eq(passes.serial, walletUpdateDeliveries.passSerial))
+    .innerJoin(
+      passRegistrations,
+      and(
+        eq(passRegistrations.passSerial, walletUpdateDeliveries.passSerial),
+        eq(passRegistrations.deviceLibraryId, walletUpdateDeliveries.deviceLibraryId),
+      ),
+    )
+    .innerJoin(walletCampaigns, eq(walletCampaigns.id, passes.campaignId))
+    .where(
+      and(
+        eq(walletUpdateDeliveries.updateId, updateId),
+        isNull(walletUpdateDeliveries.apnsStatus),
+        eq(passes.isTest, false), // a test pass is never part of an audience
+        ne(passRegistrations.pushToken, ""),
+        isNull(passRegistrations.pushDeadAt),
+      ),
+    );
+  if (rows.length === 0) return { ok: 0, gone: 0, failed: 0 };
+
+  const topic = rows[0].topic || walletConfig.passTypeIdentifier;
+  if (!topic) throw new WalletNotConfiguredError();
+
+  // One push per device token, even when a device holds more than one of the passes.
+  const tokens = [...new Set(rows.map((r) => r.token))];
+  const answer = new Map<string, ApnsResult>();
+  for (let i = 0; i < tokens.length; i += PUSH_BATCH) {
+    const batch = tokens.slice(i, i + PUSH_BATCH);
+    let results: ApnsResult[];
+    try {
+      results = await send(batch, topic);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message.slice(0, 120) : "SendFailed";
+      results = batch.map(() => ({ status: null, reason }));
+    }
+    batch.forEach((token, j) => answer.set(token, results[j] ?? { status: null, reason: "NoAnswer" }));
+  }
+
+  // Record Apple's answer on each delivery. 0 = we tried and got no answer.
+  const outcomes = new Map<string, { status: number; reason: string | null; ids: string[] }>();
+  for (const row of rows) {
+    const r = answer.get(row.token)!;
+    const key = `${r.status ?? 0}|${r.reason ?? ""}`;
+    const group = outcomes.get(key) ?? { status: r.status ?? 0, reason: r.reason, ids: [] };
+    group.ids.push(row.deliveryId);
+    outcomes.set(key, group);
+  }
+  for (const group of outcomes.values()) {
+    await db
+      .update(walletUpdateDeliveries)
+      .set({ apnsStatus: group.status, apnsReason: group.reason })
+      .where(inArray(walletUpdateDeliveries.id, group.ids));
+  }
+
+  const dead = rows.filter((r) => answer.get(r.token)?.status === 410).map((r) => r.registrationId);
+  if (dead.length) {
+    await db.update(passRegistrations).set({ pushDeadAt: new Date() }).where(inArray(passRegistrations.id, dead));
+  }
+
+  return summarizePush(rows.map((r) => answer.get(r.token)!));
 }

@@ -162,6 +162,13 @@
       "when": 1798240563331,
       "tag": "0022_update_placement",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798443151348,
+      "tag": "0023_staged_standby",
+      "breakpoints": true
     }
   ]
 }

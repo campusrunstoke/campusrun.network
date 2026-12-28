@@ -28,6 +28,19 @@ export type PassUpdateContent = { message: string; placement: "back" | "front" }
  */
 const UPDATE_CHANGE_MESSAGE = "%@";
 
+/**
+ * The message that is live on a campaign's passes: the one from the last update that was
+ * pushed. Null until an update has been pushed — so until then every pass is built
+ * exactly as it was before Send update existed.
+ */
+export function campaignUpdateContent(
+  campaign: Pick<WalletCampaign, "updateMessage" | "updatePlacement">,
+): PassUpdateContent | null {
+  const message = campaign.updateMessage?.trim();
+  if (!message) return null;
+  return { message, placement: campaign.updatePlacement === "front" ? "front" : "back" };
+}
+
 /** Placement "back": the message as its own row at the top of the back of the pass. */
 export function updateBackRow(update: PassUpdateContent | null | undefined) {
   const message = update?.message.trim();
@@ -103,17 +116,20 @@ function buildBackFields(
  * service (nothing registers, so no pass_added), and links go straight to their real
  * destinations (no click is logged) — a preview never touches a campaign's numbers.
  *
- * `update` is a Send update's message for this pass. Without one the pass is built
- * exactly as it always was — the same fields, in the same order.
+ * `update` is a Send update's message for this pass. Left out, the pass carries the
+ * campaign's live message (the last update that was pushed), and when there has never
+ * been one it is built exactly as it always was — the same fields, in the same order.
+ * A test pass passes its own unsent update here instead.
  */
 export async function buildPass(
   pass: Pick<Pass, "serial" | "cardId">,
   campaign: WalletCampaign,
   authToken: string | null,
   links: FeaturedLink[] = [],
-  { preview = false, update = null }: { preview?: boolean; update?: PassUpdateContent | null } = {},
+  { preview = false, update: given }: { preview?: boolean; update?: PassUpdateContent | null } = {},
 ): Promise<Buffer> {
   if (!walletConfigured) throw new WalletNotConfiguredError();
+  const update = given !== undefined ? given : campaignUpdateContent(campaign);
 
   const passTypeIdentifier = campaign.passTypeIdentifier || walletConfig.passTypeIdentifier!;
   const base = siteUrl();
