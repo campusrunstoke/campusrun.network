@@ -72,6 +72,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "store_required" }, { status: 422 });
   }
 
+  // An operator's test pass walks the whole flow — store, PIN, confirmation — but is
+  // never marked redeemed and never logged, so it can be tried again and isn't counted.
+  if (pass.isTest) return NextResponse.json({ ok: true, store: resolvedStoreName, test: true });
+
   const now = new Date();
   await db.update(passes).set({ redeemedAt: now }).where(eq(passes.serial, serial));
 

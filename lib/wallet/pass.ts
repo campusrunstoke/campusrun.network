@@ -55,6 +55,41 @@ export function footerWithUpdate<T extends { value: string }>(footer: T, update:
   return { ...footer, value: message, changeMessage: UPDATE_CHANGE_MESSAGE };
 }
 
+/** The footer line a pass carries when the campaign hasn't set one. */
+const DEFAULT_FOOTER = "Tap for the map";
+
+/**
+ * The two fields a banner can ride on, as a pass carries them: the "LATEST" row on the
+ * back (key `update`, absent until a back-placed message exists) and the footer line
+ * (key `where`). `carrier` is the one holding the changeMessage, if either does.
+ */
+export type BannerState = { carrier: "update" | "where" | null; update: string | null; where: string };
+
+/**
+ * What a pass built from this campaign and this update content says in those two fields.
+ * Uses the very functions the pass builder uses, so it can't disagree with a real pass.
+ * `given` follows buildPass: left out, the campaign's own live message applies.
+ */
+export function bannerState(
+  campaign: Pick<WalletCampaign, "secondaryValue" | "updateMessage" | "updatePlacement">,
+  given?: PassUpdateContent | null,
+): BannerState {
+  const update = given !== undefined ? given : campaignUpdateContent(campaign);
+  const row = updateBackRow(update);
+  const footer = footerWithUpdate({ value: campaign.secondaryValue || DEFAULT_FOOTER }, update);
+  return { carrier: row ? "update" : "changeMessage" in footer ? "where" : null, update: row?.value ?? null, where: footer.value };
+}
+
+/**
+ * Will a phone holding the `before` pass show a lock-screen banner when it receives the
+ * `after` pass? Only if the field carrying the changeMessage now reads differently from
+ * what that phone already has — Wallet stays silent when the text is the same.
+ */
+export function bannerWillShow(before: BannerState, after: BannerState): boolean {
+  if (!after.carrier) return false;
+  return before[after.carrier] !== after[after.carrier];
+}
+
 /**
  * Builds a signed .pkpass buffer for one card's pass. Per-pass values (serial,
  * authenticationToken, webServiceURL) are injected here so a tap and a later
@@ -83,7 +118,6 @@ function buildBackFields(
   links: FeaturedLink[],
   cardId: string,
   linkUrl: (l: FeaturedLink) => string,
-  preview: boolean,
   coupon: boolean,
 ) {
   // Same priority as the front buttons, so the main action is first on the back too.
@@ -100,8 +134,8 @@ function buildBackFields(
   }
   if (terms) rows.push({ key: "terms", label: "TERMS", value: terms, attributedValue: escapeHtml(terms) });
   // "Bought it? Tell us where" is purchase tracking for coupon campaigns; it's off-topic
-  // elsewhere. A preview has no real pass behind it, so no receipt page either.
-  if (!preview && coupon) rows.push({
+  // elsewhere.
+  if (coupon) rows.push({
     key: "receipt",
     label: "BOUGHT IT?",
     value: `${base}/receipt/${serial}`,
@@ -112,10 +146,6 @@ function buildBackFields(
 }
 
 /**
- * `preview` builds a design-check pass for the designer's "send to my phone": no web
- * service (nothing registers, so no pass_added), and links go straight to their real
- * destinations (no click is logged) — a preview never touches a campaign's numbers.
- *
  * `update` is a Send update's message for this pass. Left out, the pass carries the
  * campaign's live message (the last update that was pushed), and when there has never
  * been one it is built exactly as it always was — the same fields, in the same order.
@@ -126,18 +156,17 @@ export async function buildPass(
   campaign: WalletCampaign,
   authToken: string | null,
   links: FeaturedLink[] = [],
-  { preview = false, update: given }: { preview?: boolean; update?: PassUpdateContent | null } = {},
+  { update: given }: { update?: PassUpdateContent | null } = {},
 ): Promise<Buffer> {
   if (!walletConfigured) throw new WalletNotConfiguredError();
   const update = given !== undefined ? given : campaignUpdateContent(campaign);
 
   const passTypeIdentifier = campaign.passTypeIdentifier || walletConfig.passTypeIdentifier!;
   const base = siteUrl();
-  // "{pass}" in a destination is this pass's serial (our own pages, e.g. /offer/{pass});
-  // a preview pass has no real serial, so it gets the page's preview mode instead.
+  // "{pass}" in a destination is this pass's serial (our own pages, e.g. /offer/{pass}).
   const linkUrl = (l: FeaturedLink) =>
-    (preview || l.featuredDirect) && l.destination
-      ? l.destination.replaceAll("{pass}", preview ? `preview?campaign=${campaign.id}` : pass.serial)
+    l.featuredDirect && l.destination
+      ? l.destination.replaceAll("{pass}", pass.serial)
       : `${base}/r/${pass.serial}/${l.action}`;
 
   // Per-campaign artwork falls back to the Campus Run placeholders, so a campaign with
@@ -179,10 +208,8 @@ export async function buildPass(
       description: `${campaign.brand} — ${campaign.name}`,
       serialNumber: pass.serial,
       // Per-pass secret Apple echoes back on every web-service call (register/get/unregister),
-      // and the base for that web service (Apple appends /v1/…). Previews have neither.
-      ...(preview || !authToken
-        ? {}
-        : { authenticationToken: authToken, webServiceURL: `${base}/api/wallet` }),
+      // and the base for that web service (Apple appends /v1/…).
+      ...(authToken ? { authenticationToken: authToken, webServiceURL: `${base}/api/wallet` } : {}),
       foregroundColor: campaign.fgColor || "rgb(0, 59, 92)",
       backgroundColor: campaign.bgColor || "rgb(255, 255, 255)",
       labelColor: campaign.labelColor || "rgb(110, 110, 115)",
@@ -208,7 +235,7 @@ export async function buildPass(
     {
       key: "where",
       label: campaign.secondaryLabel || "WHERE TO BUY",
-      value: campaign.secondaryValue || "Tap for the map",
+      value: campaign.secondaryValue || DEFAULT_FOOTER,
       textAlignment,
     },
     update,
@@ -216,7 +243,7 @@ export async function buildPass(
   const updateRow = updateBackRow(update);
   const backFields = [
     ...(updateRow ? [updateRow] : []),
-    ...buildBackFields(pass.serial, base, campaign.terms, links, pass.cardId, linkUrl, preview, campaign.showBarcode),
+    ...buildBackFields(pass.serial, base, campaign.terms, links, pass.cardId, linkUrl, campaign.showBarcode),
   ];
 
   if (isPoster) {

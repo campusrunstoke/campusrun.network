@@ -1,8 +1,9 @@
 import http2 from "node:http2";
-import { and, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { passRegistrations, passes, walletCampaigns, walletUpdateDeliveries } from "@/lib/db/schema";
 import { walletConfig, WalletNotConfiguredError } from "./config";
+import { testPassCutoff } from "./ids";
 
 /**
  * Telling Apple a pass has changed.
@@ -172,7 +173,8 @@ export type TestPushOutcome = PushSummary & {
 
 /**
  * Push to the devices holding ONE test pass. The query joins on is_test = true, so a
- * serial belonging to a real person's pass matches nothing and nothing is sent.
+ * serial belonging to a real person's pass matches nothing and nothing is sent. A test
+ * pass past its time matches nothing either.
  */
 export async function pushToTestPass(
   serial: string,
@@ -192,6 +194,7 @@ export async function pushToTestPass(
       and(
         eq(passes.serial, serial),
         eq(passes.isTest, true),
+        gt(passes.createdAt, testPassCutoff()),
         ne(passRegistrations.pushToken, ""),
         isNull(passRegistrations.pushDeadAt),
       ),

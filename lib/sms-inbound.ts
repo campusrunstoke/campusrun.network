@@ -156,7 +156,8 @@ async function attribute(body: string, program: SmsProgram): Promise<{ passSeria
   const matches = await db
     .select({ serial: passes.serial, cardId: passes.cardId })
     .from(passes)
-    .where(and(like(passes.serial, `${code}%`), program.walletCampaignId ? eq(passes.campaignId, program.walletCampaignId) : undefined))
+    // Real passes only: a text sent from an operator's test pass is never tied to a pass.
+    .where(and(like(passes.serial, `${code}%`), eq(passes.isTest, false), program.walletCampaignId ? eq(passes.campaignId, program.walletCampaignId) : undefined))
     .limit(2);
   return matches.length === 1 ? { passSerial: matches[0].serial, cardId: matches[0].cardId } : { passSerial: null, cardId: null };
 }

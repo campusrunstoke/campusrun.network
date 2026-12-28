@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { passes, walletCampaigns } from "@/lib/db/schema";
-import { authTokenDerivable, passAuthToken } from "@/lib/wallet/ids";
+import { authTokenDerivable, isSerial, passAuthToken, testPassExpired } from "@/lib/wallet/ids";
 import { buildPass } from "@/lib/wallet/pass";
 import { walletConfigured } from "@/lib/wallet/config";
 import { siteUrl } from "@/lib/campaigns";
@@ -18,13 +18,21 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(_req: NextRequest, ctx: { params: Promise<{ serial: string }> }) {
   const { serial } = await ctx.params;
-  if (!/^[0-9a-f]{32}$/.test(serial)) return new NextResponse("not found", { status: 404 });
+  if (!isSerial(serial)) return new NextResponse("not found", { status: 404 });
   const webPass = NextResponse.redirect(`${siteUrl()}/coupon/${serial}`, { status: 307 });
 
   const [pass] = await db.select().from(passes).where(eq(passes.serial, serial)).limit(1);
   if (!pass) return new NextResponse("not found", { status: 404 });
+  if (testPassExpired(pass)) {
+    return new NextResponse("This test pass has expired. Make a new one from the ops console.", {
+      status: 410,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
   const [campaign] = await db.select().from(walletCampaigns).where(eq(walletCampaigns.id, pass.campaignId)).limit(1);
-  if (!campaign?.active || !walletConfigured || !authTokenDerivable()) return webPass;
+  // A paused campaign hands people the web version. An operator's test pass is still
+  // built, so a pass can be checked on a phone before its campaign is switched on.
+  if (!campaign || (!campaign.active && !pass.isTest) || !walletConfigured || !authTokenDerivable()) return webPass;
 
   try {
     const inputs = await passBuildInputs(pass, campaign);

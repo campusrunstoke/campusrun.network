@@ -5,6 +5,7 @@ import { leads, offerClaims, smsEntries, smsPrograms, submissions, taps, walletC
 import { leadsToCsv, offerClaimsToCsv, smsEntriesToCsv, submissionsToCsv, tapsToCsv, walletEventsToCsv } from "@/lib/csv";
 import { offerPageSchema } from "@/lib/offer";
 import { getCurrentAdmin } from "@/lib/auth/session";
+import { notFromTestPass } from "@/lib/wallet/stats";
 
 // Node runtime for postgres.js. Gated by the admin session.
 export const runtime = "nodejs";
@@ -42,7 +43,7 @@ export async function GET(req: NextRequest) {
     const rows = await db
       .select()
       .from(walletEvents)
-      .where(eq(walletEvents.campaignId, campaign))
+      .where(and(eq(walletEvents.campaignId, campaign), notFromTestPass(walletEvents.passSerial)))
       .orderBy(desc(walletEvents.createdAt));
     return csvResponse(walletEventsToCsv(rows), `campusrun-wallet-${campaign.slice(0, 8)}.csv`);
   }
@@ -57,7 +58,7 @@ export async function GET(req: NextRequest) {
     const [c] = await db.select({ offerPage: walletCampaigns.offerPage, brand: walletCampaigns.brand }).from(walletCampaigns).where(eq(walletCampaigns.id, campaign)).limit(1);
     if (!c) return NextResponse.json({ ok: false, error: "not found" }, { status: 404 });
     const page = offerPageSchema.safeParse(c.offerPage);
-    const rows = await db.select().from(offerClaims).where(eq(offerClaims.campaignId, campaign)).orderBy(offerClaims.createdAt);
+    const rows = await db.select().from(offerClaims).where(and(eq(offerClaims.campaignId, campaign), notFromTestPass(offerClaims.passSerial))).orderBy(offerClaims.createdAt);
     const slug = c.brand.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     return csvResponse(
       offerClaimsToCsv(rows, page.success ? page.data.question : null, mode),

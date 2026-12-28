@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, sql, type AnyColumn } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { offerClaims, passes, smsEntries, smsPrograms, walletCampaigns, walletCards, walletEvents } from "@/lib/db/schema";
 
@@ -7,6 +7,19 @@ import { offerClaims, passes, smsEntries, smsPrograms, walletCampaigns, walletCa
  * and the CSV can never disagree. All per-campaign — client logins later just scope
  * these same queries.
  */
+
+/**
+ * Anything written by an operator's test pass is never part of a campaign's numbers.
+ * Test passes don't log events in the first place; this is the second lock on the same
+ * door, and it also keeps out anything a test pass wrote before that rule existed.
+ * `serial` is the row's pass serial; rows with no pass (a tap that got the web version,
+ * an "update sent" entry) are kept.
+ */
+export const notFromTestPass = (serial: AnyColumn) =>
+  sql`not exists (select 1 from passes tp where tp.serial = ${serial} and tp.is_test)`;
+
+/** One campaign's events, without its test passes. */
+const eventsOf = (campaignId: string) => and(eq(walletEvents.campaignId, campaignId), notFromTestPass(walletEvents.passSerial));
 
 export type Funnel = {
   taps: number; // raw tap events (double-taps count)
@@ -52,8 +65,8 @@ const EMPTY_FUNNEL: Funnel = { taps: 0, people: 0, passesAdded: 0, clicks: 0, cl
 
 export async function campaignFunnel(campaignId: string, since?: Date): Promise<Funnel> {
   const where = since
-    ? and(eq(walletEvents.campaignId, campaignId), gte(walletEvents.createdAt, since))
-    : eq(walletEvents.campaignId, campaignId);
+    ? and(eventsOf(campaignId), gte(walletEvents.createdAt, since))
+    : eventsOf(campaignId);
   const [row] = await db.select(funnelSelect).from(walletEvents).where(where);
   return row;
 }
@@ -64,6 +77,7 @@ export async function campaignHeadlines() {
   const stats = await db
     .select({ campaignId: walletEvents.campaignId, ...funnelSelect })
     .from(walletEvents)
+    .where(notFromTestPass(walletEvents.passSerial))
     .groupBy(walletEvents.campaignId);
   const cards = await db
     .select({ campaignId: walletCards.campaignId, count: sql<number>`count(*)::int` })
@@ -82,7 +96,7 @@ export async function deviceSplit(campaignId: string) {
   return db
     .select({ device: walletEvents.deviceType, count: sql<number>`count(*)::int` })
     .from(walletEvents)
-    .where(and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "tap")))
+    .where(and(eventsOf(campaignId), eq(walletEvents.type, "tap")))
     .groupBy(walletEvents.deviceType);
 }
 
@@ -95,15 +109,15 @@ export async function clicksByAction(campaignId: string) {
       people: sql<number>`count(distinct pass_serial)::int`,
     })
     .from(walletEvents)
-    .where(and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "click")))
+    .where(and(eventsOf(campaignId), eq(walletEvents.type, "click")))
     .groupBy(walletEvents.action)
     .orderBy(desc(sql`count(*)`));
 }
 
 export async function redemptionsByStore(campaignId: string, since?: Date) {
   const where = since
-    ? and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "redemption"), gte(walletEvents.createdAt, since))
-    : and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "redemption"));
+    ? and(eventsOf(campaignId), eq(walletEvents.type, "redemption"), gte(walletEvents.createdAt, since))
+    : and(eventsOf(campaignId), eq(walletEvents.type, "redemption"));
   return db
     .select({
       store: sql<string>`coalesce(store_name, '(unknown)')`,
@@ -120,7 +134,7 @@ export async function redemptionsByMethod(campaignId: string) {
   return db
     .select({ method: walletEvents.method, count: sql<number>`count(*)::int` })
     .from(walletEvents)
-    .where(and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "redemption")))
+    .where(and(eventsOf(campaignId), eq(walletEvents.type, "redemption")))
     .groupBy(walletEvents.method);
 }
 
@@ -137,7 +151,7 @@ export async function redemptionsByHour(campaignId: string) {
   return db
     .select({ hour: sql<number>`extract(hour from ${local})::int`, count: sql<number>`count(*)::int` })
     .from(walletEvents)
-    .where(and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "redemption")))
+    .where(and(eventsOf(campaignId), eq(walletEvents.type, "redemption")))
     .groupBy(sql`extract(hour from ${local})`)
     .orderBy(sql`extract(hour from ${local})`);
 }
@@ -146,7 +160,7 @@ export async function redemptionsByDow(campaignId: string) {
   return db
     .select({ dow: sql<number>`extract(dow from ${local})::int`, count: sql<number>`count(*)::int` })
     .from(walletEvents)
-    .where(and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "redemption")))
+    .where(and(eventsOf(campaignId), eq(walletEvents.type, "redemption")))
     .groupBy(sql`extract(dow from ${local})`)
     .orderBy(sql`extract(dow from ${local})`);
 }
@@ -177,7 +191,7 @@ export async function tapsByHour(campaignId: string) {
       count: sql<number>`count(*)::int`,
     })
     .from(walletEvents)
-    .where(and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "tap")))
+    .where(and(eventsOf(campaignId), eq(walletEvents.type, "tap")))
     .groupBy(sql`date_trunc('hour', created_at)`)
     .orderBy(sql`date_trunc('hour', created_at)`);
 }
@@ -186,7 +200,7 @@ export async function recentEvents(campaignId: string, limit = 200) {
   return db
     .select()
     .from(walletEvents)
-    .where(eq(walletEvents.campaignId, campaignId))
+    .where(eventsOf(campaignId))
     .orderBy(desc(walletEvents.createdAt))
     .limit(limit);
 }
@@ -200,7 +214,7 @@ export async function cardLeaderboard(campaignId: string) {
       people: sql<number>`count(distinct pass_serial)::int`,
     })
     .from(walletEvents)
-    .where(and(eq(walletEvents.campaignId, campaignId), eq(walletEvents.type, "tap")))
+    .where(and(eventsOf(campaignId), eq(walletEvents.type, "tap")))
     .groupBy(walletEvents.cardId)
     .orderBy(desc(sql`count(*)`));
 }
@@ -233,6 +247,6 @@ export async function offerStats(campaignId: string) {
       optIns: sql<number>`count(*) filter (where sms_opt_in)::int`,
     })
     .from(offerClaims)
-    .where(eq(offerClaims.campaignId, campaignId));
+    .where(and(eq(offerClaims.campaignId, campaignId), notFromTestPass(offerClaims.passSerial)));
   return row;
 }

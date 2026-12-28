@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { offerClaims, smsOptOuts, walletCampaigns } from "@/lib/db/schema";
 import { requireAdmin } from "@/lib/auth/session";
 import { offerPageSchema } from "@/lib/offer";
+import { notFromTestPass } from "@/lib/wallet/stats";
 import AdminShell from "../../../AdminShell";
 import PeopleTable, { type Person } from "./PeopleTable";
 
@@ -28,7 +29,7 @@ export default async function PeoplePage({ params }: { params: Promise<{ id: str
     .limit(1);
   if (!campaign) notFound();
 
-  const rows = await db.select().from(offerClaims).where(eq(offerClaims.campaignId, id)).orderBy(desc(offerClaims.createdAt));
+  const rows = await db.select().from(offerClaims).where(and(eq(offerClaims.campaignId, id), notFromTestPass(offerClaims.passSerial))).orderBy(desc(offerClaims.createdAt));
   const phones = [...new Set(rows.map((r) => r.phone).filter((p): p is string => Boolean(p)))];
   const stopped = phones.length
     ? new Set((await db.select({ phone: smsOptOuts.phone }).from(smsOptOuts).where(inArray(smsOptOuts.phone, phones))).map((o) => o.phone))

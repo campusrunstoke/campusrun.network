@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { offerClaims, passes, walletCampaigns } from "@/lib/db/schema";
 import { offerPageSchema, smsConsentText, type OfferPage } from "@/lib/offer";
+import { isSerial } from "@/lib/wallet/ids";
 import OfferForm from "./OfferForm";
 
 export const runtime = "nodejs";
@@ -26,14 +27,17 @@ export default async function OfferPageRoute({
 }) {
   const { serial } = await params;
   const { campaign: previewCampaign } = await searchParams;
-  const preview = serial === "preview";
+  // An operator's test pass opens the page in preview mode too: it shows exactly what a
+  // pass holder sees, and nothing typed into it is saved or counted.
+  let preview = serial === "preview";
 
   let campaignId: string | null = null;
   if (preview) {
     campaignId = previewCampaign && /^[0-9a-f-]{36}$/i.test(previewCampaign) ? previewCampaign : null;
-  } else if (/^[0-9a-f]{32}$/.test(serial)) {
-    const [pass] = await db.select({ campaignId: passes.campaignId }).from(passes).where(eq(passes.serial, serial)).limit(1);
+  } else if (isSerial(serial)) {
+    const [pass] = await db.select({ campaignId: passes.campaignId, isTest: passes.isTest }).from(passes).where(eq(passes.serial, serial)).limit(1);
     campaignId = pass?.campaignId ?? null;
+    preview = Boolean(pass?.isTest);
   }
   if (!campaignId) notFound();
 

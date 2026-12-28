@@ -1,20 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { adminAndCampaign, updateErrorResponse, UUID } from "@/lib/wallet/update-http";
-import { resetTestPass, sendTestUpdate } from "@/lib/wallet/updates";
+import { isSerial } from "@/lib/wallet/ids";
+import { resetTestPass, sendTestUpdate, sendTestUpdateToAll } from "@/lib/wallet/updates";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
-const bodySchema = z.object({
-  serial: z.string().regex(/^[0-9a-f]{32}$/),
-  action: z.enum(["send", "reset"]),
-});
+const bodySchema = z.union([
+  z.object({ action: z.enum(["send", "reset"]), serial: z.string().refine(isSerial) }),
+  z.object({ action: z.literal("send-all") }),
+]);
 
 /**
- * "Send to my phone". Puts this update — its staged pass design, links and banner — on
- * ONE test pass (or takes whatever is on that pass back off) and tells Apple that pass
- * changed. It can only ever reach a pass flagged as a test pass of this campaign.
+ * "Send to my phone" and "Send test push". Puts this update — its staged pass design,
+ * links and banner — on ONE test pass (send), or on every test pass of this campaign
+ * that is on a phone (send-all), or takes whatever is on a test pass back off (reset),
+ * and tells Apple. It can only ever reach passes flagged as test passes of this campaign.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string; updateId: string }> }) {
   const { id, updateId } = await ctx.params;
@@ -25,10 +27,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   if (!parsed.success) return NextResponse.json({ ok: false, error: "invalid" }, { status: 422 });
 
   try {
+    const body = parsed.data;
     const result =
-      parsed.data.action === "send"
-        ? await sendTestUpdate(id, updateId, parsed.data.serial)
-        : await resetTestPass(id, parsed.data.serial);
+      body.action === "send-all"
+        ? await sendTestUpdateToAll(id, updateId)
+        : body.action === "send"
+          ? await sendTestUpdate(id, updateId, body.serial)
+          : await resetTestPass(id, body.serial);
     return NextResponse.json({ ok: true, result });
   } catch (err) {
     try {

@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { passes, walletCampaigns, walletLinks } from "@/lib/db/schema";
 import { offerPageSchema } from "@/lib/offer";
+import { isSerial } from "@/lib/wallet/ids";
 import PassLoader from "./PassLoader";
 
 export const runtime = "nodejs";
@@ -18,7 +19,7 @@ export const viewport: Viewport = { width: "device-width", initialScale: 1, view
  */
 export default async function GetPassPage({ params }: { params: Promise<{ serial: string }> }) {
   const { serial } = await params;
-  if (!/^[0-9a-f]{32}$/.test(serial)) notFound();
+  if (!isSerial(serial)) notFound();
   const [pass] = await db.select({ campaignId: passes.campaignId }).from(passes).where(eq(passes.serial, serial)).limit(1);
   if (!pass) notFound();
   const [c] = await db
