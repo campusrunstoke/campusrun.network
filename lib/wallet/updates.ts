@@ -16,6 +16,7 @@ import {
 import type { DesignSave } from "@/lib/validation";
 import { walletConfigured } from "./config";
 import { campaignLinks, logEvent } from "./events";
+import { forgetCampaignLinks } from "./link-cache";
 import { authTokenDerivable, hashToken, newTestSerial, passAuthToken, testPassCutoff, testPassExpired } from "./ids";
 import { bannerState, bannerWillShow, type BannerState, type FeaturedLink, type PassUpdateContent } from "./pass";
 import {
@@ -801,6 +802,10 @@ export async function pushStandbyUpdate(
 
     return { update, people, devices: audience.length };
   });
+
+  // The links may have changed with it: drop what the redirect has cached for them, so
+  // the next tap on any pass follows the new destination.
+  forgetCampaignLinks(campaignId);
 
   // The pass is live from here on. Telling Apple can fail without undoing that: devices
   // that weren't reached pick the new pass up the next time they check.

@@ -1,5 +1,6 @@
 import { and, desc, eq, gte, sql, type AnyColumn } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { campaignWithoutArtwork } from "./campaign-columns";
 import { offerClaims, passes, smsEntries, smsPrograms, walletCampaigns, walletCards, walletEvents } from "@/lib/db/schema";
 
 /**
@@ -73,7 +74,8 @@ export async function campaignFunnel(campaignId: string, since?: Date): Promise<
 
 /** Cross-campaign list with headline numbers (§6 cross-campaign). */
 export async function campaignHeadlines() {
-  const campaigns = await db.select().from(walletCampaigns).orderBy(desc(walletCampaigns.createdAt));
+  // A list of every campaign: never with their artwork, which is megabytes per row.
+  const campaigns = await db.select(campaignWithoutArtwork).from(walletCampaigns).orderBy(desc(walletCampaigns.createdAt));
   const stats = await db
     .select({ campaignId: walletEvents.campaignId, ...funnelSelect })
     .from(walletEvents)

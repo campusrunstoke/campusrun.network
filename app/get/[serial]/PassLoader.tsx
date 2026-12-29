@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { FIRST_CHECK_MS, nextCheckIn } from "./polling";
 
 type Phase = "loading" | "waiting" | "added";
 
@@ -8,50 +9,73 @@ type Phase = "loading" | "waiting" | "added";
  * Starts the pass download (Safari opens Apple's Add sheet over this page), then watches
  * for Apple's registration call to flip to "Added". If nothing happens after a few
  * seconds — they cancelled, or the sheet didn't open — it offers the button again.
+ *
+ * "Added" means a phone registered the pass after `openedAt`, the moment this page was
+ * opened. A pass that was in a Wallet before that (`already`) does not count: the person
+ * looking at this page has not added anything yet.
+ *
+ * Checking stops after a few minutes (see ./polling) so an open tab doesn't ask forever; coming back to the
+ * page (from Wallet, or another tab) always checks once more.
  */
 export default function PassLoader({
   serial,
+  openedAt,
+  already,
   brand,
   colors,
   next,
 }: {
   serial: string;
+  openedAt: number;
+  already: boolean;
   brand: string;
   colors: { bg: string; fg: string; label: string };
   next: { href: string; label: string } | null;
 }) {
   const [phase, setPhase] = useState<Phase>("loading");
-  const started = useRef(false);
 
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
     // A short beat so the loading screen paints before Safari hands off to Wallet.
     const go = setTimeout(() => {
       window.location.href = `/pass/${serial}`;
     }, 400);
     const showRetry = setTimeout(() => setPhase((p) => (p === "loading" ? "waiting" : p)), 6000);
 
-    let stop = false;
-    const poll = async () => {
-      while (!stop) {
-        try {
-          const r = await fetch(`/api/pass/${serial}/status`, { cache: "no-store" });
-          if (r.ok && (await r.json()).added) {
-            setPhase("added");
-            return;
-          }
-        } catch {}
-        await new Promise((res) => setTimeout(res, 1500));
-      }
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const began = Date.now();
+    const check = async () => {
+      if (done) return;
+      try {
+        const r = await fetch(`/api/pass/${serial}/status?since=${openedAt}`, { cache: "no-store" });
+        if (!done && r.ok && (await r.json()).added) {
+          done = true;
+          setPhase("added");
+        }
+      } catch {}
     };
-    poll();
+    const tick = async () => {
+      await check();
+      const wait = nextCheckIn(Date.now() - began);
+      if (done || wait === null) return;
+      timer = setTimeout(tick, wait);
+    };
+    timer = setTimeout(tick, FIRST_CHECK_MS);
+
+    const onReturn = () => {
+      if (document.visibilityState === "visible") void check();
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("pageshow", onReturn);
     return () => {
-      stop = true;
+      done = true;
       clearTimeout(go);
       clearTimeout(showRetry);
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("pageshow", onReturn);
     };
-  }, [serial]);
+  }, [serial, openedAt]);
 
   return (
     <main
@@ -81,13 +105,20 @@ export default function PassLoader({
             Tap <b style={{ color: colors.fg }}>Add</b> when Apple Wallet asks.
           </p>
           {phase === "waiting" && (
-            <a
-              href={`/pass/${serial}`}
-              className="mt-8 flex h-14 w-full max-w-xs items-center justify-center rounded-2xl bg-white font-display text-[17px] font-bold"
-              style={{ color: colors.bg }}
-            >
-              Add to Apple Wallet
-            </a>
+            <>
+              <a
+                href={`/pass/${serial}`}
+                className="mt-8 flex h-14 w-full max-w-xs items-center justify-center rounded-2xl bg-white font-display text-[17px] font-bold"
+                style={{ color: colors.bg }}
+              >
+                Add to Apple Wallet
+              </a>
+              {already && (
+                <p className="mt-4 max-w-xs text-[14px] leading-relaxed" style={{ color: colors.label }}>
+                  Added it before? It&apos;s in your <b style={{ color: colors.fg }}>Wallet</b> app already.
+                </p>
+              )}
+            </>
           )}
         </>
       ) : (

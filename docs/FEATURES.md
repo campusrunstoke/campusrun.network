@@ -44,6 +44,20 @@ redirect. Five kinds:
 - **video**
 - **shop**
 
+**Speed.** The redirect answers from Next's data cache (`lib/wallet/link-cache.ts`):
+which campaign a pass belongs to, and that campaign's link destinations. A pass is
+cached when it is handed to a phone, so most taps — including the first, and including
+the first after the site has sat idle and the database has gone to sleep — redirect
+without reading the database. The click is still written to the database, after the
+redirect has gone. Saving links in the designer, or pushing an update, clears that
+campaign's cached links at once; test passes are never cached. Functions run in `pdx1`
+(`vercel.json`), next to the database.
+
+**Loading page** (per campaign, "iPhone loading screen"). It shows "Added to your
+Wallet!" only when a phone registers the pass *after* the page was opened — a pass that
+was already in a Wallet (the same phone tapping again, or another person's on a
+one-per-card campaign) no longer reads as added. It stops checking after three minutes.
+
 Destinations are set per campaign in the console. A link with no destination still
 counts the tap and sends them to our homepage, so nothing breaks. An invalid link
 redirects safely and is **not** counted.

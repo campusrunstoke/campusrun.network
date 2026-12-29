@@ -7,6 +7,7 @@ import { campaignLinks, getOrCreatePass, getOrCreateSharedPass, logEvent } from 
 import { buildPass } from "@/lib/wallet/pass";
 import { walletConfigured } from "@/lib/wallet/config";
 import { siteUrl } from "@/lib/campaigns";
+import { warmPassLinks } from "@/lib/wallet/link-cache";
 
 // postgres.js + pass signing need the Node runtime.
 export const runtime = "nodejs";
@@ -29,11 +30,20 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ cardId: str
   // homepage without minting a pass or counting a tap.
   if (isBot(userAgent)) return NextResponse.redirect(siteUrl(), { status: 307 });
 
-  // Resolve the campaign for this card. Unknown/inactive card → log the tap anyway
-  // (null campaign) and bounce to the site so a mis-encoded card is never a dead end.
+  // Resolve the campaign for this card, with the few campaign settings a tap needs — in
+  // one query, and without the campaign's artwork: that is megabytes, and it is only read
+  // further down if this tap actually builds a pass. Unknown/inactive card → log the tap
+  // anyway (null campaign) and bounce to the site so a mis-encoded card is never a dead end.
   const [card] = await db
-    .select({ campaignId: walletCards.campaignId, active: walletCards.active })
+    .select({
+      campaignId: walletCards.campaignId,
+      active: walletCards.active,
+      campaignActive: walletCampaigns.active,
+      cardMode: walletCampaigns.cardMode,
+      tapPage: walletCampaigns.tapPage,
+    })
     .from(walletCards)
+    .leftJoin(walletCampaigns, eq(walletCampaigns.id, walletCards.campaignId))
     .where(eq(walletCards.id, cardId))
     .limit(1);
 
@@ -44,14 +54,13 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ cardId: str
     return NextResponse.redirect(siteUrl(), { status: 307 });
   }
 
-  const [found] = await db.select().from(walletCampaigns).where(eq(walletCampaigns.id, card.campaignId)).limit(1);
   // Paused campaigns still track the tap, but hand out the web page instead of a pass.
-  const campaign = found?.active ? found : null;
+  const live = card.campaignActive === true;
   const campaignId = card.campaignId;
 
   // Shared cards: one pass per phone, recognised by a cookie from its first scan.
   // Personal cards: the card's one pass. authToken is non-null only on first mint.
-  const shared = found?.cardMode === "shared";
+  const shared = card.cardMode === "shared";
   const cookieName = `cr_pass_${campaignId}`;
   const { serial, authToken } = shared
     ? await getOrCreateSharedPass(campaignId, cardId, req.cookies.get(cookieName)?.value ?? null)
@@ -79,12 +88,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ cardId: str
     }),
   );
 
-  const canServePkpass = deviceType === "ios" && walletConfigured && campaign;
+  const canServePkpass = deviceType === "ios" && walletConfigured && live;
 
   // Campaigns with the loading page on: show "your pass is loading" first, which then
   // opens the pass itself (/pass/{serial}). Turning tap_page off restores the direct
   // download below instantly — no deploy.
-  if (canServePkpass && campaign.tapPage && authTokenDerivable()) {
+  if (canServePkpass && card.tapPage && authTokenDerivable()) {
     return remember(NextResponse.redirect(`${siteUrl()}/get/${serial}`, { status: 307 }));
   }
 
@@ -94,7 +103,15 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ cardId: str
       // same pass (double-taps still get the Wallet pass). Without it, only the first
       // tap can sign; later taps fall back to the web coupon — same tracking either way.
       if (!authToken) return remember(webCoupon(serial));
-      const links = await campaignLinks(campaignId);
+      // Only now is the whole campaign read, artwork included: this tap builds the pass.
+      // Alongside it, remember what this pass's links need, so its holder's first tap on
+      // a button is answered from the cache.
+      const [[campaign], links] = await Promise.all([
+        db.select().from(walletCampaigns).where(eq(walletCampaigns.id, campaignId)).limit(1),
+        campaignLinks(campaignId),
+        warmPassLinks(serial),
+      ]);
+      if (!campaign) return remember(webCoupon(serial));
       const buffer = await buildPass({ serial, cardId }, campaign, authToken, links);
       return remember(new Response(new Uint8Array(buffer), {
         status: 200,

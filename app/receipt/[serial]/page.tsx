@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { passes, walletCampaigns } from "@/lib/db/schema";
+import { campaignWithoutArtwork } from "@/lib/wallet/campaign-columns";
 import ReceiptForm from "./ReceiptForm";
 
 export const runtime = "nodejs";
@@ -21,7 +22,7 @@ export default async function ReceiptPage({ params }: { params: Promise<{ serial
   const [pass] = await db.select().from(passes).where(eq(passes.serial, serial)).limit(1);
   if (!pass) notFound();
   const [campaign] = await db
-    .select()
+    .select(campaignWithoutArtwork)
     .from(walletCampaigns)
     .where(eq(walletCampaigns.id, pass.campaignId))
     .limit(1);

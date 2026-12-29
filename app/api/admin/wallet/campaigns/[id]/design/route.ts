@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { walletCampaigns, walletLinks } from "@/lib/db/schema";
 import { getCurrentAdmin } from "@/lib/auth/session";
 import { designSaveSchema } from "@/lib/validation";
+import { forgetCampaignLinks } from "@/lib/wallet/link-cache";
 import { posterBoardLocked, POSTER_BOARD_LOCKED_MESSAGE } from "@/lib/wallet/staged";
 
 export const runtime = "nodejs";
@@ -62,5 +63,7 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string 
     return true;
   });
   if (!found) return NextResponse.json({ ok: false, error: "not found" }, { status: 404 });
+  // Taps on passes already out there follow the saved links from the next tap on.
+  forgetCampaignLinks(id);
   return NextResponse.json({ ok: true });
 }
