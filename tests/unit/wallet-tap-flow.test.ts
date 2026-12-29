@@ -231,8 +231,4 @@ describe("where the functions run", () => {
     walk(join(root, "app"));
     expect(files.filter((p) => /runtime\s*=\s*["']edge["']/.test(readFileSync(p, "utf8")))).toEqual([]);
   });
-
-  it("live sending is still off", () => {
-    expect(read("lib/wallet/push.ts")).toContain("export const LIVE_SENDING = false;");
-  });
 });

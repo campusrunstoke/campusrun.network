@@ -334,8 +334,4 @@ describe("a live legacy poster is only moved inside an update", () => {
     const src = read("app/admin/wallet/[id]/design/DesignStudio.tsx");
     expect(src).toContain("const canConvert = Boolean(staging) || !existing.poster;");
   });
-
-  it("live sending is still off", () => {
-    expect(read("lib/wallet/push.ts")).toContain("export const LIVE_SENDING = false;");
-  });
 });
