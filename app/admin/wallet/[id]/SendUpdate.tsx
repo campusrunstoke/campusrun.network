@@ -287,6 +287,13 @@ export default function SendUpdate({
             </div>
 
             <div className="space-y-4 p-5">
+              {liveSending && (
+                <p className="rounded-2xl border border-gold bg-gold/10 px-4 py-3 text-xs leading-relaxed text-ink">
+                  <span className="font-semibold">Live.</span>{" "}
+                  Drafts, tests and Standby still reach no one. Pushing an update from Standby sends it to everyone holding this pass and
+                  makes it the live pass — once, and it can&apos;t be undone.
+                </p>
+              )}
               {!liveSending && (
                 <p className="rounded-2xl border border-line bg-white px-4 py-3 text-xs leading-relaxed text-ink">
                   <span className="font-semibold">Test mode.</span>{" "}

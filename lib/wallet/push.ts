@@ -18,27 +18,38 @@ import { testPassCutoff } from "./ids";
  *   • `pushToTestPass` — its query can return nothing but registrations of a pass flagged
  *     is_test. This is "Send to my phone".
  *   • `pushToUpdateAudience` — the real audience of a pushed update. It refuses to run
- *     unless live sending is on, and LIVE_SENDING below is false. While it is false there
- *     is no way from this app to reach a pass a real person holds.
+ *     unless live sending is on (LIVE_SENDING below). It has one caller, pushStandbyUpdate,
+ *     which only ever pushes an update that was tested on a phone and locked in Standby,
+ *     once, on an operator's confirmed press.
  */
 
 const APNS_PRODUCTION = "https://api.push.apple.com";
 
 /**
- * THE SWITCH for sending updates to real pass holders. While false the app is in Test
- * mode: updates can be written, staged, tested on a test pass and locked into Standby,
- * but pushing one is refused before anything is changed or sent. Turning this on is a
- * deliberate, reviewed code change — not a setting.
+ * THE SWITCH for sending updates to real pass holders.
+ *
+ * true  — live: an update that has been tested on a phone and locked into Standby can be
+ *         pushed to everyone holding the campaign's pass. Nothing is sent by a deploy, by
+ *         saving, or by locking: only by the Push button, after its confirmation.
+ * false — Test mode: updates can still be written, staged, tested on a test pass and
+ *         locked into Standby, but pushing one is refused before anything is changed or
+ *         sent.
+ *
+ * Changing this is a deliberate, reviewed code change — not a setting.
+ * Switched on 2026-12-28 at the operator's request, for the first push to pass holders.
  */
-export const LIVE_SENDING = false;
+export const LIVE_SENDING = true;
 
 /**
  * Whether pushing to pass holders is allowed right now. In production this is exactly
- * LIVE_SENDING. Outside production a developer can rehearse the push path against a
+ * LIVE_SENDING. Outside production a developer can also rehearse the push path against a
  * local stand-in for Apple; production ignores that variable.
+ *
+ * Always called with no argument. The parameter exists only so the tests can show what
+ * the switch being off does while it happens to be on.
  */
-export function liveSendingEnabled(): boolean {
-  if (LIVE_SENDING) return true;
+export function liveSendingEnabled(switchOn: boolean = LIVE_SENDING): boolean {
+  if (switchOn) return true;
   return process.env.NODE_ENV !== "production" && process.env.WALLET_LIVE_SENDING_DEV === "1";
 }
 

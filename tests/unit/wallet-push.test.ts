@@ -5,10 +5,10 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
-import { isPushToken, LIVE_SENDING, liveSendingEnabled, pushToUpdateAudience, sendApns, summarizePush } from "@/lib/wallet/push";
+import { isPushToken, LIVE_SENDING, liveSendingEnabled, sendApns, summarizePush } from "@/lib/wallet/push";
 import { bannerState, bannerWillShow, campaignUpdateContent, footerWithUpdate, updateBackRow } from "@/lib/wallet/pass";
 import { isSerial, newTestSerial, TEST_PASS_TTL_DAYS, testPassCutoff, testPassDaysLeft, testPassExpired } from "@/lib/wallet/ids";
-import { bannerWouldBeSilent, hasContent, isPhoneTested, pushStandbyUpdate, updateBannerState, updateErrorStatus } from "@/lib/wallet/updates";
+import { bannerWouldBeSilent, hasContent, isPhoneTested, updateBannerState, updateErrorStatus } from "@/lib/wallet/updates";
 import { updateEditSchema, UPDATE_MESSAGE_MAX } from "@/lib/validation";
 
 const TOKEN_OK = "a".repeat(64);
@@ -165,41 +165,70 @@ describe("push safety rails", () => {
   const code = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const rel = (p: string) => p.replace(root, "");
 
-  it("live sending is OFF: the app is in Test mode", () => {
-    expect(LIVE_SENDING).toBe(false);
+  it("live sending is ON, by the one switch in the code", () => {
+    expect(LIVE_SENDING).toBe(true);
+    expect(liveSendingEnabled()).toBe(true);
+    // One definition, nothing else assigning it, and nothing reading an environment
+    // variable to decide it in production.
+    const all = sources.map((p) => code(read(p))).join("\n");
+    expect(all.match(/\bLIVE_SENDING\s*=\s*\w+/g)).toEqual(["LIVE_SENDING = true"]);
+    expect(code(read(pushFile))).toContain("export const LIVE_SENDING = true;");
   });
 
-  it("in production nothing but the code switch can turn live sending on", () => {
+  it("what turning the switch off again would do: nothing in production can override it", () => {
     const env = process.env as Record<string, string | undefined>;
     const before = { node: env.NODE_ENV, dev: env.WALLET_LIVE_SENDING_DEV };
     try {
       env.NODE_ENV = "production";
       env.WALLET_LIVE_SENDING_DEV = "1";
-      expect(liveSendingEnabled()).toBe(false);
+      expect(liveSendingEnabled(false)).toBe(false);
       env.NODE_ENV = "development";
-      expect(liveSendingEnabled()).toBe(true); // a developer's local rehearsal only
+      expect(liveSendingEnabled(false)).toBe(true); // a developer's local rehearsal only
       delete env.WALLET_LIVE_SENDING_DEV;
-      expect(liveSendingEnabled()).toBe(false);
+      expect(liveSendingEnabled(false)).toBe(false);
     } finally {
       env.NODE_ENV = before.node;
       if (before.dev === undefined) delete env.WALLET_LIVE_SENDING_DEV;
       else env.WALLET_LIVE_SENDING_DEV = before.dev;
     }
+    // The argument is for this test alone: the app always asks with none, so no caller
+    // can claim the switch is on.
+    const calls = sources.flatMap((p) => code(read(p)).match(/\bliveSendingEnabled\(([^)]*)\)/g) ?? []);
+    expect(calls.sort()).toEqual([
+      "liveSendingEnabled()", // the campaign page, to show the Push button
+      "liveSendingEnabled()", // pushToUpdateAudience
+      "liveSendingEnabled()", // pushStandbyUpdate
+      "liveSendingEnabled(switchOn: boolean = LIVE_SENDING)", // its definition
+    ]);
+    expect(updateErrorStatus("live_off")).toBe(403);
   });
 
-  it("with live sending off, pushing refuses before it touches the database or Apple", async () => {
-    // No database is configured in unit tests: reaching it would throw a different error.
-    const sent: string[][] = [];
-    const spy = async (tokens: string[]) => {
-      sent.push(tokens);
-      return [];
-    };
-    await expect(pushToUpdateAudience("00000000-0000-4000-8000-000000000000", spy)).rejects.toThrow(/isn't switched on/);
-    await expect(
-      pushStandbyUpdate("00000000-0000-4000-8000-000000000000", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"),
-    ).rejects.toMatchObject({ code: "live_off" });
-    expect(sent).toEqual([]);
-    expect(updateErrorStatus("live_off")).toBe(403);
+  it("with live sending on, a push still needs: Standby, tested on a phone, never twice, and a confirmed press", () => {
+    const src = code(read(join(root, "lib/wallet/updates.ts")));
+    const push = src.slice(src.indexOf("export async function pushStandbyUpdate"));
+    // Claimed in one statement: only an update that is in Standby right now moves to
+    // "sending" — so a second press, or a draft, finds nothing to claim.
+    expect(push).toMatch(/\.set\(\{ status: "sending"[^}]*\}\)\s*\.where\(and\([^;]*eq\(walletUpdates\.status, "standby"\)\)\)/);
+    expect(push).toContain('if (!update) throw new UpdateError("not_standby"');
+    expect(push).toContain('if (!isPhoneTested(update)) throw new UpdateError("not_tested"');
+    // Those checks come before the campaign, its links or any pass is written…
+    const firstWrite = Math.min(...[".update(walletCampaigns)", ".delete(walletLinks)", ".update(passes)"].map((w) => push.indexOf(w)).filter((i) => i > -1));
+    expect(push.indexOf('"not_tested"')).toBeLessThan(firstWrite);
+    // …and Apple is only told after that transaction has committed.
+    expect(push.indexOf("pushToUpdateAudience(updateId)")).toBeGreaterThan(firstWrite);
+    // Only one update per campaign can be going out at a time.
+    expect(push).toContain('eq(walletUpdates.status, "sending")');
+
+    // In the console the Push button opens a confirmation that states how many people
+    // will be notified; only its Send button calls the push.
+    const ui = read(join(root, "app/admin/wallet/[id]/SendUpdate.tsx"));
+    const confirm = ui.slice(ui.indexOf("function PushConfirm"), ui.indexOf("/** Editing one draft"));
+    expect(confirm).toContain("onClick={() => setConfirming(true)}");
+    expect(confirm).toContain("This will notify ${audience}");
+    expect(confirm).toContain("It can&apos;t be undone or sent twice.");
+    expect(confirm.match(/onPush\(/g)).toHaveLength(1);
+    expect(ui.match(/<PushConfirm /g)).toHaveLength(1);
+    expect(ui).toContain('{selected.status === "standby" && (');
   });
 
   it("only lib/wallet/push.ts knows Apple's push service or calls the sender", () => {
