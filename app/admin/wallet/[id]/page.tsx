@@ -21,11 +21,11 @@ import {
   giveawayStats,
   offerStats,
 } from "@/lib/wallet/stats";
-import { isPhoneTested, listUpdates, testPasses, updateAudience } from "@/lib/wallet/updates";
+import { bannerWouldBeSilent, isPhoneTested, listUpdates, testPasses, updateAudience } from "@/lib/wallet/updates";
 import { liveSendingEnabled } from "@/lib/wallet/push";
 import { liveFingerprint } from "@/lib/wallet/staged";
 import { walletConfigured } from "@/lib/wallet/config";
-import { authTokenDerivable } from "@/lib/wallet/ids";
+import { authTokenDerivable, testPassDaysLeft } from "@/lib/wallet/ids";
 import { UPDATE_MESSAGE_MAX, UPDATE_MESSAGE_TARGET } from "@/lib/validation";
 import QRCode from "qrcode";
 import { cardUrl } from "@/lib/wallet/cards";
@@ -97,6 +97,7 @@ export default async function WalletCampaignPage({
         status: p.status,
         devices: p.devices,
         showing: p.showing,
+        daysLeft: testPassDaysLeft(p.createdAt),
       };
     }),
   );
@@ -114,6 +115,8 @@ export default async function WalletCampaignPage({
     tested: isPhoneTested(u),
     staged: u.staged,
     stale: Boolean(u.staged && u.baseFingerprint && liveNow && u.baseFingerprint !== liveNow),
+    // Only for an update that can still be locked or pushed.
+    noBanner: (u.status === "draft" || u.status === "standby" || u.status === "ready") && bannerWouldBeSilent(campaign, u, u.stagedFields),
     when: fmt(u.sentAt ?? u.updatedAt),
     audience: u.audienceAtSend,
     pushOk: u.pushOk,

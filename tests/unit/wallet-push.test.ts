@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TLSSocket } from "node:tls";
 import { isPushToken, LIVE_SENDING, liveSendingEnabled, pushToUpdateAudience, sendApns, summarizePush } from "@/lib/wallet/push";
-import { campaignUpdateContent, footerWithUpdate, updateBackRow } from "@/lib/wallet/pass";
-import { hasContent, isPhoneTested, pushStandbyUpdate, updateErrorStatus } from "@/lib/wallet/updates";
+import { bannerState, bannerWillShow, campaignUpdateContent, footerWithUpdate, updateBackRow } from "@/lib/wallet/pass";
+import { isSerial, newTestSerial, TEST_PASS_TTL_DAYS, testPassCutoff, testPassDaysLeft, testPassExpired } from "@/lib/wallet/ids";
+import { bannerWouldBeSilent, hasContent, isPhoneTested, pushStandbyUpdate, updateBannerState, updateErrorStatus } from "@/lib/wallet/updates";
 import { updateEditSchema, UPDATE_MESSAGE_MAX } from "@/lib/validation";
 
 const TOKEN_OK = "a".repeat(64);
@@ -229,9 +230,13 @@ describe("push safety rails", () => {
     expect(callers(/\bpushStandbyUpdate\s*\(/, "lib/wallet/updates.ts")).toEqual([
       "/app/api/admin/wallet/campaigns/[id]/updates/[updateId]/push/route.ts",
     ]);
-    // …and that route gives it no way around the switch: campaign, update, who pressed it.
+    // …and that route gives it no way around the switch: campaign, update, who pressed
+    // it, and the one thing a caller may say — "send it even though no banner will show".
     const route = code(read(join(root, "app/api/admin/wallet/campaigns/[id]/updates/[updateId]/push/route.ts")));
-    expect(route).toContain("pushStandbyUpdate(id, updateId, who.admin.id)");
+    expect(route).toContain(
+      "pushStandbyUpdate(id, updateId, who.admin.id, { allowNoBanner: body.success && body.data.allowNoBanner === true })",
+    );
+    expect(route).toContain("const bodySchema = z.object({ allowNoBanner: z.boolean().optional() });");
 
     const push = code(read(join(root, "lib/wallet/updates.ts")));
     const body = push.slice(push.indexOf("export async function pushStandbyUpdate"));
@@ -249,6 +254,72 @@ describe("push safety rails", () => {
     expect(stagedRoutes.length).toBeGreaterThan(5);
     for (const p of stagedRoutes) {
       expect(code(read(p)), rel(p)).not.toMatch(/\.(update|insert|delete)\((walletCampaigns|walletLinks)\)/);
+    }
+  });
+
+  it("a test push can only ever reach test passes", () => {
+    const callers = (pattern: RegExp, home: string) => sources.filter((p) => !p.endsWith(home) && pattern.test(code(read(p)))).map(rel);
+    // One module calls the test push, and only through functions that first prove the
+    // pass is a test pass of the campaign (testPassOf).
+    expect(callers(/\bpushToTestPass\s*\(/, "lib/wallet/push.ts")).toEqual(["/lib/wallet/updates.ts"]);
+    const src = code(read(join(root, "lib/wallet/updates.ts")));
+    const beforePush = src.slice(0, src.indexOf("export async function pushStandbyUpdate"));
+    expect(beforePush.match(/\bpushToTestPass\s*\(/g)?.length).toBe(2);
+    // Every write to a pass outside the real push names is_test = true…
+    const passWrites = beforePush.match(/\.update\(passes\)[\s\S]*?\.where\([^;]*;/g) ?? [];
+    expect(passWrites.length).toBe(2);
+    for (const w of passWrites) expect(w).toContain("eq(passes.isTest, true)");
+    // …and the only registrations ever deleted here belong to expired test passes.
+    const regDeletes = src.match(/\.delete\(passRegistrations\)[^;]*;/g) ?? [];
+    expect(regDeletes).toEqual([".delete(passRegistrations).where(inArray(passRegistrations.passSerial, expired));"]);
+    const housekeeping = src.slice(src.indexOf("async function forgetExpiredTestPasses"), src.indexOf("export type TestPassRow"));
+    expect(housekeeping).toContain("eq(passes.isTest, true)");
+    expect(housekeeping).toContain("lte(passes.createdAt, testPassCutoff())");
+
+    // The test push itself: test passes only, and not ones past their time.
+    const testPush = code(read(pushFile));
+    const fn = testPush.slice(testPush.indexOf("export async function pushToTestPass"), testPush.indexOf("const PUSH_BATCH"));
+    expect(fn).toContain("eq(passes.isTest, true)");
+    expect(fn).toContain("gt(passes.createdAt, testPassCutoff())");
+  });
+
+  it("test passes are minted in one place, flagged and prefixed", () => {
+    const minters = sources.filter((p) => /\bnewTestSerial\s*\(/.test(code(read(p))) && !p.endsWith("lib/wallet/ids.ts")).map(rel);
+    expect(minters).toEqual(["/lib/wallet/updates.ts"]);
+    const src = code(read(join(root, "lib/wallet/updates.ts")));
+    const mint = src.slice(src.indexOf("export async function createTestPass"), src.indexOf("async function forgetExpiredTestPasses"));
+    expect(mint).toContain("const serial = newTestSerial();");
+    expect(mint).toContain("isTest: true");
+    // No pass is built without the web service any more: the old designer preview is gone.
+    expect(sources.filter((p) => /preview:\s*true|signPreviewToken|verifyPreviewToken/.test(read(p))).map(rel)).toEqual([]);
+    expect(sources.map(rel)).not.toContain("/app/p/[token]/route.ts");
+  });
+
+  it("a test pass writes nothing that is counted, and every count leaves test passes out", () => {
+    // Write side: the places a pass can record something refuse a test pass first.
+    const guard = (path: string, before: string) => {
+      const src = code(read(join(root, path)));
+      const at = src.search(/if \(!?pass\.isTest\)|!pass\.isTest\b/);
+      expect(at, path).toBeGreaterThan(-1);
+      expect(at, path).toBeLessThan(src.indexOf(before));
+    };
+    guard("app/api/offer/[serial]/route.ts", ".insert(offerClaims)");
+    guard("app/api/wallet/redeem/route.ts", ".update(passes)");
+    guard("app/r/[serial]/[action]/route.ts", "logEvent(");
+    expect(code(read(join(root, "lib/sms-inbound.ts")))).toContain("eq(passes.isTest, false)");
+
+    // Read side: every event query in the stats module goes through the test-pass filter.
+    const stats = code(read(join(root, "lib/wallet/stats.ts")));
+    expect(stats.match(/eq\(walletEvents\.campaignId/g)?.length).toBe(1); // only inside eventsOf
+    expect(stats).toContain("const eventsOf = (campaignId: string) => and(eq(walletEvents.campaignId, campaignId), notFromTestPass(walletEvents.passSerial));");
+    const froms = stats.match(/\.from\(walletEvents\)\s*\.where\(([^\n]*)/g) ?? [];
+    expect(froms.length).toBe(stats.match(/\.from\(walletEvents\)/g)?.length);
+    for (const f of froms) expect(f).toMatch(/eventsOf\(|notFromTestPass\(|\bwhere\)/);
+    expect(stats).toMatch(/\.from\(offerClaims\)\s*\.where\(and\(eq\(offerClaims\.campaignId, campaignId\), notFromTestPass\(offerClaims\.passSerial\)\)\)/);
+    // The audience and install counts name is_test = false.
+    expect(stats).toContain("eq(passes.isTest, false)");
+    for (const path of ["app/api/export/route.ts", "app/admin/wallet/[id]/people/page.tsx"]) {
+      expect(code(read(join(root, path))), path).toContain("notFromTestPass(");
     }
   });
 
@@ -361,5 +432,83 @@ describe("isPhoneTested", () => {
     expect(isPhoneTested({ revision: 1, testedRevision: null })).toBe(false);
     expect(isPhoneTested({ revision: 3, testedRevision: 3 })).toBe(true);
     expect(isPhoneTested({ revision: 4, testedRevision: 3 })).toBe(false); // edited since
+  });
+});
+
+describe("will a banner show?", () => {
+  const live = { secondaryValue: "Tap below for Pocari updates", updateMessage: null, updatePlacement: null };
+  const pushed = (message: string, placement: "back" | "front") => ({ ...live, updateMessage: message, updatePlacement: placement });
+
+  it("reads the two banner fields exactly as the pass builder writes them", () => {
+    expect(bannerState(live)).toEqual({ carrier: null, update: null, where: "Tap below for Pocari updates" });
+    expect(bannerState({ ...live, secondaryValue: null })).toEqual({ carrier: null, update: null, where: "Tap for the map" });
+    expect(bannerState(pushed("Hello", "back"))).toEqual({ carrier: "update", update: "Hello", where: "Tap below for Pocari updates" });
+    expect(bannerState(pushed("Hello", "front"))).toEqual({ carrier: "where", update: null, where: "Hello" });
+    // A test pass's own update wins over the campaign's live message.
+    expect(bannerState(pushed("Old", "back"), { message: "New", placement: "front" })).toEqual({ carrier: "where", update: null, where: "New" });
+  });
+
+  it("a first message shows; the same message again in the same place does not", () => {
+    const first = { message: "Pocari is in your wallet", placement: "back" };
+    expect(bannerWouldBeSilent(live, first, null)).toBe(false);
+    expect(bannerWouldBeSilent(pushed("Pocari is in your wallet", "back"), first, null)).toBe(true);
+    expect(bannerWouldBeSilent(pushed("Pocari is in your wallet", "back"), { ...first, message: "  Pocari is in your wallet " }, null)).toBe(true);
+    expect(bannerWouldBeSilent(pushed("Pocari is in your wallet", "back"), { ...first, message: "Pocari is in your Wallet" }, null)).toBe(false);
+    // Same words, other side of the pass: a different field changes, so it shows.
+    expect(bannerWouldBeSilent(pushed("Pocari is in your wallet", "back"), { ...first, placement: "front" }, null)).toBe(false);
+    expect(bannerWouldBeSilent(pushed("Pocari is in your wallet", "front"), { ...first, placement: "front" }, null)).toBe(true);
+  });
+
+  it("a front message that repeats the footer line already on the pass is silent", () => {
+    expect(bannerWouldBeSilent(live, { message: "Tap below for Pocari updates", placement: "front" }, null)).toBe(true);
+    expect(bannerWouldBeSilent(live, { message: "Tap below for Pocari updates", placement: "back" }, null)).toBe(false);
+    expect(bannerWouldBeSilent({ ...live, secondaryValue: null }, { message: "Tap for the map", placement: "front" }, null)).toBe(true);
+  });
+
+  it("an update with no message is silent on purpose and is never flagged", () => {
+    expect(bannerWouldBeSilent(live, { message: null, placement: "back" }, null)).toBe(false);
+    expect(bannerWouldBeSilent(pushed("Hello", "front"), { message: "   ", placement: "front" }, null)).toBe(false);
+    // …and it leaves the live message where it is.
+    expect(updateBannerState(pushed("Hello", "front"), { message: null, placement: "back" }, null)).toEqual(bannerState(pushed("Hello", "front")));
+  });
+
+  it("compares what one phone has with what it is about to get", () => {
+    const a = updateBannerState(live, { message: "Same words", placement: "back" }, null);
+    const b = updateBannerState(live, { message: "Same words", placement: "back" }, null);
+    const c = updateBannerState(live, { message: "Other words", placement: "back" }, null);
+    expect(bannerWillShow(bannerState(live), a)).toBe(true); // live pass → update A
+    expect(bannerWillShow(a, b)).toBe(false); // update A → a different update with the same words
+    expect(bannerWillShow(a, c)).toBe(true);
+    expect(bannerWillShow(a, bannerState(live))).toBe(false); // taking it back off never announces
+  });
+
+  it("a blocked push is a 409 the console can tell apart", () => {
+    expect(updateErrorStatus("no_banner")).toBe(409);
+  });
+});
+
+describe("test pass serials and expiry", () => {
+  it("a test serial is prefixed, and both kinds are recognised", () => {
+    const test = newTestSerial();
+    expect(test).toMatch(/^TEST-[0-9a-f]{32}$/);
+    expect(isSerial(test)).toBe(true);
+    expect(isSerial("a".repeat(32))).toBe(true);
+    for (const bad of ["", "TEST-", "test-" + "a".repeat(32), "TEST-" + "a".repeat(31), "A".repeat(32), `${"a".repeat(32)}/x`, "preview-abc123"]) {
+      expect(isSerial(bad), bad).toBe(false);
+    }
+  });
+
+  it("a test pass runs out after the set number of days; a real pass never does", () => {
+    const now = Date.UTC(2027, 0, 20);
+    const day = 24 * 3600 * 1000;
+    const made = (daysAgo: number) => new Date(now - daysAgo * day);
+    expect(TEST_PASS_TTL_DAYS).toBe(14);
+    expect(testPassExpired({ isTest: true, createdAt: made(13.9) }, now)).toBe(false);
+    expect(testPassExpired({ isTest: true, createdAt: made(14.1) }, now)).toBe(true);
+    expect(testPassExpired({ isTest: false, createdAt: made(400) }, now)).toBe(false);
+    expect(testPassCutoff(now).getTime()).toBe(now - 14 * day);
+    expect(testPassDaysLeft(made(0), now)).toBe(14);
+    expect(testPassDaysLeft(made(13.5), now)).toBe(1);
+    expect(testPassDaysLeft(made(20), now)).toBe(0);
   });
 });

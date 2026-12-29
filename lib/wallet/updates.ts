@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   passRegistrations,
@@ -16,8 +16,8 @@ import {
 import type { DesignSave } from "@/lib/validation";
 import { walletConfigured } from "./config";
 import { campaignLinks, logEvent } from "./events";
-import { authTokenDerivable, hashToken, newSerial, passAuthToken } from "./ids";
-import type { FeaturedLink, PassUpdateContent } from "./pass";
+import { authTokenDerivable, hashToken, newTestSerial, passAuthToken, testPassCutoff, testPassExpired } from "./ids";
+import { bannerState, bannerWillShow, type BannerState, type FeaturedLink, type PassUpdateContent } from "./pass";
 import {
   LiveSendingOffError,
   liveSendingEnabled,
@@ -32,6 +32,7 @@ import {
   campaignDesignLinks,
   liveFingerprint,
   stagedCampaignColumns,
+  stagedFields,
   stagedLinkRows,
 } from "./staged";
 import type { LinkAction } from "./types";
@@ -94,6 +95,7 @@ export type UpdateErrorCode =
   | "live_off"
   | "not_test_pass"
   | "no_device"
+  | "no_banner"
   | "not_configured";
 
 export class UpdateError extends Error {
@@ -159,6 +161,7 @@ async function hasStagedPass(updateId: string): Promise<boolean> {
 export type UpdateRow = WalletUpdate & {
   staged: boolean; // carries its own copy of the pass design
   baseFingerprint: string | null; // the live pass's fingerprint when that copy was taken
+  stagedFields: unknown; // the staged pass's wording, when it has one
 };
 
 /** A campaign's updates, newest first, without discarded ones and without any artwork. */
@@ -168,12 +171,67 @@ export async function listUpdates(campaignId: string): Promise<UpdateRow[]> {
       update: walletUpdates,
       stagedId: walletUpdatePasses.updateId,
       baseFingerprint: walletUpdatePasses.baseFingerprint,
+      stagedFields: walletUpdatePasses.fields,
     })
     .from(walletUpdates)
     .leftJoin(walletUpdatePasses, eq(walletUpdatePasses.updateId, walletUpdates.id))
     .where(and(eq(walletUpdates.campaignId, campaignId), ne(walletUpdates.status, "discarded")))
     .orderBy(desc(walletUpdates.createdAt));
-  return rows.map((r) => ({ ...r.update, staged: r.stagedId !== null, baseFingerprint: r.baseFingerprint }));
+  return rows.map((r) => ({
+    ...r.update,
+    staged: r.stagedId !== null,
+    baseFingerprint: r.baseFingerprint,
+    stagedFields: r.stagedId !== null ? r.stagedFields : null,
+  }));
+}
+
+/* ------------------------------ will a banner show? ------------------------------ */
+
+type BannerCampaign = Pick<WalletCampaign, "secondaryValue" | "updateMessage" | "updatePlacement">;
+type BannerUpdate = Pick<WalletUpdate, "message" | "placement">;
+
+/**
+ * What a pass says in its banner fields once this update is on it. `fields` is the
+ * update's staged wording when it has its own pass; the footer line comes from there.
+ * An update with no message leaves whatever message is already live in place, exactly
+ * as the pass builder does.
+ */
+export function updateBannerState(campaign: BannerCampaign, update: BannerUpdate, fields: unknown): BannerState {
+  const staged = fields ? stagedFields({ fields }) : null;
+  const message = update.message?.trim();
+  return bannerState(
+    staged ? { ...campaign, secondaryValue: staged.secondaryValue } : campaign,
+    message ? { message, placement: placementOf(update.placement) } : undefined,
+  );
+}
+
+/**
+ * True when this update has a banner message that no pass holder would see as a banner:
+ * the live pass already says exactly that, in the same place. Wallet only announces a
+ * change, so pushing it would update passes silently. An update with no message is
+ * silent on purpose and is never flagged.
+ */
+export function bannerWouldBeSilent(campaign: BannerCampaign, update: BannerUpdate, fields: unknown): boolean {
+  if (!update.message?.trim()) return false;
+  return !bannerWillShow(bannerState(campaign), updateBannerState(campaign, update, fields));
+}
+
+const NO_BANNER_MESSAGE =
+  "The live pass already says exactly this, in the same place, so Apple won't show a banner for it. Change the wording, or confirm you want it to go out without a banner.";
+
+async function stagedFieldsOf(updateId: string): Promise<unknown> {
+  const [row] = await db.select({ fields: walletUpdatePasses.fields }).from(walletUpdatePasses).where(eq(walletUpdatePasses.updateId, updateId)).limit(1);
+  return row?.fields ?? null;
+}
+
+async function bannerCampaign(campaignId: string): Promise<BannerCampaign> {
+  const [campaign] = await db
+    .select({ secondaryValue: walletCampaigns.secondaryValue, updateMessage: walletCampaigns.updateMessage, updatePlacement: walletCampaigns.updatePlacement })
+    .from(walletCampaigns)
+    .where(eq(walletCampaigns.id, campaignId))
+    .limit(1);
+  if (!campaign) throw new UpdateError("not_found", "That campaign doesn't exist.");
+  return campaign;
 }
 
 /** Start a new, empty draft. A campaign can have any number. */
@@ -237,15 +295,24 @@ export async function editUpdate(campaignId: string, updateId: string, input: Up
 
 /**
  * Lock a tested draft into Standby: read-only, queued, ready to push on demand. Only an
- * update that was sent to a test phone in exactly its current form can be locked.
+ * update that was sent to a test phone in exactly its current form can be locked — and
+ * one whose banner would never show only when the operator says that is intended.
  */
-export async function lockUpdate(campaignId: string, updateId: string): Promise<WalletUpdate> {
+export async function lockUpdate(
+  campaignId: string,
+  updateId: string,
+  { allowNoBanner = false }: { allowNoBanner?: boolean } = {},
+): Promise<WalletUpdate> {
   const u = await draftOf(campaignId, updateId);
   if (!hasContent(u, await hasStagedPass(updateId))) {
     throw new UpdateError("nothing_to_send", "This update doesn't change anything yet.");
   }
   if (!isPhoneTested(u)) {
     throw new UpdateError("not_tested", "Send it to your phone first. Only an update tested in its current form can go to Standby.");
+  }
+  // A message identical to what the live pass already says would go out with no banner.
+  if (!allowNoBanner && bannerWouldBeSilent(await bannerCampaign(campaignId), u, await stagedFieldsOf(updateId))) {
+    throw new UpdateError("no_banner", NO_BANNER_MESSAGE);
   }
   const [locked] = await db
     .update(walletUpdates)
@@ -422,12 +489,14 @@ export async function testPassLinkDestination(
  * Mint an operator's test pass: a real pass with the web service on, built from the
  * campaign exactly like a pass handed out at a table, but flagged so it is never counted
  * and never part of an audience. The returned serial is its download link's secret.
+ * It is good for TEST_PASS_TTL_DAYS; making one also clears out the ones that ran out.
  */
 export async function createTestPass(campaignId: string): Promise<string> {
   if (!walletConfigured || !authTokenDerivable()) {
     throw new UpdateError("not_configured", "Apple Wallet signing isn't configured on this server, so it can't build a test pass.");
   }
-  const serial = newSerial();
+  await forgetExpiredTestPasses(campaignId);
+  const serial = newTestSerial();
   await db.insert(passes).values({
     serial,
     cardId: TEST_CARD_ID,
@@ -439,6 +508,19 @@ export async function createTestPass(campaignId: string): Promise<string> {
   return serial;
 }
 
+/**
+ * Housekeeping for test passes past their time: drop the phones registered to them, so
+ * no push token is kept for a pass that can no longer be used. Touches test passes of
+ * this campaign only; the pass rows stay, which keeps them recognisable as test passes.
+ */
+async function forgetExpiredTestPasses(campaignId: string): Promise<void> {
+  const expired = db
+    .select({ serial: passes.serial })
+    .from(passes)
+    .where(and(eq(passes.campaignId, campaignId), eq(passes.isTest, true), lte(passes.createdAt, testPassCutoff())));
+  await db.delete(passRegistrations).where(inArray(passRegistrations.passSerial, expired));
+}
+
 export type TestPassRow = {
   serial: string;
   createdAt: Date;
@@ -447,7 +529,7 @@ export type TestPassRow = {
   showing: string | null; // the update currently on it, if any
 };
 
-/** The campaign's most recent test passes, newest first. */
+/** The campaign's most recent test passes that are still good, newest first. */
 export async function testPasses(campaignId: string, limit = 5): Promise<TestPassRow[]> {
   return db
     .select({
@@ -466,7 +548,7 @@ export async function testPasses(campaignId: string, limit = 5): Promise<TestPas
         isNull(passRegistrations.pushDeadAt),
       ),
     )
-    .where(and(eq(passes.campaignId, campaignId), eq(passes.isTest, true)))
+    .where(and(eq(passes.campaignId, campaignId), eq(passes.isTest, true), gt(passes.createdAt, testPassCutoff())))
     .groupBy(passes.serial)
     .orderBy(desc(passes.createdAt))
     .limit(limit);
@@ -479,14 +561,54 @@ async function testPassOf(campaignId: string, serial: string): Promise<Pass> {
     .where(and(eq(passes.serial, serial), eq(passes.campaignId, campaignId), eq(passes.isTest, true)))
     .limit(1);
   if (!pass) throw new UpdateError("not_test_pass", "That isn't a test pass of this campaign.");
+  if (testPassExpired(pass)) throw new UpdateError("not_test_pass", "That test pass has expired. Make a new one.");
   return pass;
 }
 
 export type TestSendOutcome = TestPushOutcome & {
-  // The phone already had exactly this version: Apple only shows a banner when the
-  // message changes, so this send changes nothing visible.
-  repeat: boolean;
+  // The test pass already said exactly this, in the same place: Apple only shows a
+  // banner when the text changes, so this send shows none.
+  noBanner: boolean;
+  passes: number; // test passes this send went to
 };
+
+/** What a test pass says in its banner fields right now: the update on it, else the live pass. */
+async function testPassBannerState(campaign: BannerCampaign, pass: Pick<Pass, "isTest" | "testUpdateId">): Promise<BannerState> {
+  const showing = await testPassUpdate(pass);
+  return showing ? updateBannerState(campaign, showing, await stagedFieldsOf(showing.id)) : bannerState(campaign);
+}
+
+async function testableUpdate(campaignId: string, updateId: string): Promise<WalletUpdate> {
+  const update = await updateOf(campaignId, updateId);
+  if (update.status !== "draft" && update.status !== "standby") {
+    throw new UpdateError("locked", "Only a draft or Standby update can be sent to a test phone.");
+  }
+  if (!hasContent(update, await hasStagedPass(updateId))) {
+    throw new UpdateError("nothing_to_send", "This update doesn't change anything yet.");
+  }
+  return update;
+}
+
+/** Put one update on one test pass and tell Apple that pass changed. */
+async function putOnTestPass(campaign: BannerCampaign, update: WalletUpdate, pass: Pass): Promise<TestSendOutcome> {
+  const fields = await stagedFieldsOf(update.id);
+  const noBanner =
+    Boolean(update.message?.trim()) &&
+    !bannerWillShow(await testPassBannerState(campaign, pass), updateBannerState(campaign, update, fields));
+  await db
+    .update(passes)
+    .set({ testUpdateId: update.id, contentUpdatedAt: new Date() })
+    .where(and(eq(passes.serial, pass.serial), eq(passes.isTest, true)));
+  return { ...(await pushToTestPass(pass.serial)), noBanner, passes: 1 };
+}
+
+async function markTested(update: WalletUpdate): Promise<void> {
+  await db
+    .update(walletUpdates)
+    .set({ testedRevision: update.revision, testedAt: new Date() })
+    // Only if it wasn't edited while the push was in flight.
+    .where(and(eq(walletUpdates.id, update.id), eq(walletUpdates.revision, update.revision)));
+}
 
 /**
  * "Send to my phone": put ONE update — a draft or one in Standby — on ONE test pass and
@@ -495,33 +617,40 @@ export type TestSendOutcome = TestPushOutcome & {
  * is read for writing or written.
  */
 export async function sendTestUpdate(campaignId: string, updateId: string, serial: string): Promise<TestSendOutcome> {
-  const update = await updateOf(campaignId, updateId);
-  if (update.status !== "draft" && update.status !== "standby") {
-    throw new UpdateError("locked", "Only a draft or Standby update can be sent to a test phone.");
-  }
-  if (!hasContent(update, await hasStagedPass(updateId))) {
-    throw new UpdateError("nothing_to_send", "This update doesn't change anything yet.");
-  }
+  const update = await testableUpdate(campaignId, updateId);
   const pass = await testPassOf(campaignId, serial);
-
-  const repeat = pass.testUpdateId === update.id && isPhoneTested(update);
-  await db
-    .update(passes)
-    .set({ testUpdateId: update.id, contentUpdatedAt: new Date() })
-    .where(and(eq(passes.serial, pass.serial), eq(passes.isTest, true)));
-
-  const outcome = await pushToTestPass(pass.serial);
+  const outcome = await putOnTestPass(await bannerCampaign(campaignId), update, pass);
   if (outcome.devices.length === 0) {
     throw new UpdateError("no_device", "No phone has this test pass yet. Add it to Wallet first, then send.");
   }
-  if (outcome.ok > 0) {
-    await db
-      .update(walletUpdates)
-      .set({ testedRevision: update.revision, testedAt: new Date() })
-      // Only if it wasn't edited while the push was in flight.
-      .where(and(eq(walletUpdates.id, update.id), eq(walletUpdates.revision, update.revision)));
+  if (outcome.ok > 0) await markTested(update);
+  return outcome;
+}
+
+/**
+ * "Send test push": the same, to EVERY test pass of this campaign that is on a phone —
+ * yours and a teammate's, say. Still only test passes: each one goes through the same
+ * test-only push as a single send.
+ */
+export async function sendTestUpdateToAll(campaignId: string, updateId: string): Promise<TestSendOutcome> {
+  const update = await testableUpdate(campaignId, updateId);
+  const onPhones = (await testPasses(campaignId, 25)).filter((p) => p.devices > 0);
+  if (onPhones.length === 0) {
+    throw new UpdateError("no_device", "No phone has a test pass yet. Add one to Wallet first, then send.");
   }
-  return { ...outcome, repeat };
+  const campaign = await bannerCampaign(campaignId);
+  const total: TestSendOutcome = { ok: 0, gone: 0, failed: 0, devices: [], noBanner: true, passes: 0 };
+  for (const row of onPhones) {
+    const one = await putOnTestPass(campaign, update, await testPassOf(campaignId, row.serial));
+    total.ok += one.ok;
+    total.gone += one.gone;
+    total.failed += one.failed;
+    total.devices.push(...one.devices);
+    total.noBanner = total.noBanner && one.noBanner; // flagged only if no phone will see one
+    total.passes += 1;
+  }
+  if (total.ok > 0) await markTested(update);
+  return total;
 }
 
 /**
@@ -559,8 +688,16 @@ export type PushOutcome = PushSummary & {
  *      audience is recorded device by device.
  *   2. After that commits: Apple is told, device by device, and each answer is recorded.
  *   3. The update is marked sent and an "Update sent" event is logged.
+ *
+ * An update whose banner message is already what the live pass says would reach every
+ * phone without a banner. That is refused unless `allowNoBanner` says it is intended.
  */
-export async function pushStandbyUpdate(campaignId: string, updateId: string, adminId: string): Promise<PushOutcome> {
+export async function pushStandbyUpdate(
+  campaignId: string,
+  updateId: string,
+  adminId: string,
+  { allowNoBanner = false }: { allowNoBanner?: boolean } = {},
+): Promise<PushOutcome> {
   if (!liveSendingEnabled()) {
     throw new UpdateError("live_off", "Sending to pass holders isn't switched on yet. Nothing was changed and nothing was sent.");
   }
@@ -590,6 +727,11 @@ export async function pushStandbyUpdate(campaignId: string, updateId: string, ad
     const stagedLinks = staged ? stagedLinkRows(staged) : null;
     if (staged && (!columns || !stagedLinks)) throw new UpdateError("nothing_to_send", "This update's pass design can't be read. Unlock it and save the design again.");
     if (!hasContent(update, Boolean(staged))) throw new UpdateError("nothing_to_send", "This update doesn't change anything.");
+    // Checked against the live pass as it is at this moment — it may have changed since
+    // the update was locked. Throwing here undoes the claim: the update stays in Standby.
+    if (!allowNoBanner && bannerWouldBeSilent(campaign, update, staged?.fields ?? null)) {
+      throw new UpdateError("no_banner", NO_BANNER_MESSAGE);
+    }
 
     // Promote: the staged pass and the message become the live campaign.
     const message = update.message?.trim();

@@ -9,6 +9,35 @@ import type { DeviceType } from "./types";
 export const newSerial = (): string => randomBytes(16).toString("hex"); // 32 chars
 
 /**
+ * An operator's test pass carries this prefix, so one is recognisable at a glance in a
+ * link, a log line or a database row. The prefix is a label, not the rule: what makes a
+ * pass a test pass everywhere in the code is its is_test flag.
+ */
+export const TEST_SERIAL_PREFIX = "TEST-";
+export const newTestSerial = (): string => `${TEST_SERIAL_PREFIX}${newSerial()}`;
+
+/** The shape of every serial we mint: 32 hex characters, with the test prefix or without. */
+export const isSerial = (value: string): boolean => /^(?:TEST-)?[0-9a-f]{32}$/.test(value);
+
+/**
+ * A test pass is good for this long after it is made. After that it can't be downloaded,
+ * refreshed or pushed to, and a new one has to be made.
+ */
+export const TEST_PASS_TTL_DAYS = 14;
+const TEST_PASS_TTL_MS = TEST_PASS_TTL_DAYS * 24 * 3600 * 1000;
+
+/** Test passes made before this moment have expired. */
+export const testPassCutoff = (now = Date.now()): Date => new Date(now - TEST_PASS_TTL_MS);
+
+/** True for a test pass past its time. Never true for a pass a person holds. */
+export const testPassExpired = (pass: { isTest: boolean; createdAt: Date }, now = Date.now()): boolean =>
+  pass.isTest && pass.createdAt.getTime() < now - TEST_PASS_TTL_MS;
+
+/** Days a test pass has left, rounded up: 14 when new, 1 on its last day, 0 once expired. */
+export const testPassDaysLeft = (createdAt: Date, now = Date.now()): number =>
+  Math.max(0, Math.ceil((createdAt.getTime() + TEST_PASS_TTL_MS - now) / (24 * 3600 * 1000)));
+
+/**
  * The per-pass authenticationToken Apple echoes back on every web-service call.
  * Derived as HMAC(secret, serial) rather than stored, so a RE-TAP can rebuild and
  * re-sign the identical pass (a festival double-tap must still hand over the pass),
@@ -64,29 +93,3 @@ export function detectDevice(userAgent: string | null | undefined): DeviceType {
 const BOT_UA =
   /facebookexternalhit|facebot|twitterbot|slackbot|discordbot|whatsapp|telegrambot|linkedinbot|skypeuripreview|pinterest|redditbot|snapchat.*preview|googlebot|bingbot|applebot|yandex|duckduckbot|baiduspider|embedly|iframely|vkshare|bot\b|crawler|spider|headlesschrome|curl\/|wget\/|python-requests|go-http-client|node-fetch|axios\//i;
 export const isBot = (userAgent: string | null | undefined) => !userAgent || BOT_UA.test(userAgent);
-
-/**
- * Signed, expiring link for the designer's "send a test pass to my phone". The phone
- * isn't logged in, so the link itself is the credential: HMAC over campaign + expiry,
- * keyed with the wallet secret. Previews never touch a campaign's numbers.
- */
-const PREVIEW_TTL_MS = 2 * 3600 * 1000;
-
-export function signPreviewToken(campaignId: string, now = Date.now()): string | null {
-  const secret = process.env.WALLET_TOKEN_SECRET;
-  if (!secret) return null;
-  const exp = Math.floor((now + PREVIEW_TTL_MS) / 1000).toString(36);
-  const sig = createHmac("sha256", secret).update(`preview:${campaignId}.${exp}`).digest("base64url").slice(0, 32);
-  return `${campaignId}.${exp}.${sig}`;
-}
-
-/** The campaign id a preview token grants, or null if it's forged or expired. */
-export function verifyPreviewToken(token: string, now = Date.now()): string | null {
-  const secret = process.env.WALLET_TOKEN_SECRET;
-  const [campaignId, exp, sig] = token.split(".");
-  if (!secret || !campaignId || !exp || !sig) return null;
-  const expected = createHmac("sha256", secret).update(`preview:${campaignId}.${exp}`).digest("base64url").slice(0, 32);
-  if (!timingSafeEqualStr(sig, expected)) return null;
-  if (parseInt(exp, 36) * 1000 < now) return null;
-  return campaignId;
-}

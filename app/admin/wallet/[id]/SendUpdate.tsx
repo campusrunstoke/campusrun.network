@@ -15,6 +15,7 @@ export type UpdateItem = {
   tested: boolean;
   staged: boolean; // carries its own copy of the pass design
   stale: boolean; // the live pass changed after that copy was taken
+  noBanner: boolean; // its message is already what the live pass says: no banner would show
   when: string; // last edited, or sent
   audience: number | null;
   pushOk: number | null;
@@ -28,9 +29,10 @@ type TestPass = {
   status: "created" | "added" | "removed";
   devices: number;
   showing: string | null;
+  daysLeft: number; // a test pass stops working after a set number of days
 };
 type Device = { device: string; status: number | null; reason: string | null };
-type Outcome = { ok: number; gone: number; failed: number; devices?: Device[] | number; repeat?: boolean; audience?: number };
+type Outcome = { ok: number; gone: number; failed: number; devices?: Device[] | number; noBanner?: boolean; passes?: number; audience?: number };
 type Note = { kind: "ok" | "warn" | "err"; text: string };
 
 const tone = { ok: "border-emerald-200 bg-emerald-50 text-emerald-800", warn: "border-gold bg-gold/15 text-ink", err: "border-red-200 bg-red-50 text-red-800" };
@@ -86,6 +88,8 @@ export default function SendUpdate({
   const selected = updates.find((u) => u.id === selectedId) ?? null;
   // The pass you'd test on: the newest one that hasn't been removed from Wallet.
   const testPass = testPasses.find((p) => p.status !== "removed") ?? null;
+  // Every test pass that is on a phone right now — yours and, say, a teammate's.
+  const onPhones = testPasses.filter((p) => p.status !== "removed" && p.devices > 0).length;
 
   async function call(path: string, method: string, body?: unknown) {
     const res = await fetch(`/api/admin/wallet/campaigns/${campaignId}/${path}`, {
@@ -93,8 +97,8 @@ export default function SendUpdate({
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
     });
-    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; id?: string; result?: Outcome };
-    return { ok: res.ok && json.ok === true, error: json.error, id: json.id, result: json.result };
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; code?: string; id?: string; result?: Outcome };
+    return { ok: res.ok && json.ok === true, error: json.error, code: json.code, id: json.id, result: json.result };
   }
 
   /** Run one action with the busy line shown, then reload what the server knows. */
@@ -134,34 +138,41 @@ export default function SendUpdate({
     if (outcome.ok === 0) return { kind: "err", text: `Apple didn't accept the push, so the phone wasn't told. ${problems}` };
     const phones = `${outcome.ok} phone${outcome.ok === 1 ? "" : "s"}`;
     if (!sent) return { kind: "ok", text: `Taken back off — the test pass returns to the live pass. Apple accepted it for ${phones}.${problems ? ` ${problems}` : ""}` };
-    if (outcome.repeat) {
+    if (outcome.noBanner) {
       return {
         kind: "warn",
-        text: `Apple accepted it for ${phones}, but this phone already had exactly this version, so no new banner will show. To see the banner again, take it back off first.`,
+        text: `Apple accepted it for ${phones}, but the test pass already said exactly this in the same place, so no banner will show. To see the banner, take it back off first, then send again.`,
       };
     }
-    return { kind: "ok", text: `Apple accepted it for ${phones}. Check the lock screen, then open the pass: front, back and links.${problems ? ` ${problems}` : ""}` };
+    const where = (outcome.passes ?? 1) > 1 ? ` across ${outcome.passes} test passes` : "";
+    return { kind: "ok", text: `Apple accepted it for ${phones}${where}. Check the lock screen, then open the pass: front, back and links.${problems ? ` ${problems}` : ""}` };
   }
 
-  const sendTest = (updateId: string, action: "send" | "reset", before?: () => Promise<boolean>) =>
-    run(action === "send" ? "Sending to your phone…" : "Taking it back off…", async () => {
+  const sendTest = (updateId: string, action: "send" | "send-all" | "reset", before?: () => Promise<boolean>) =>
+    run(action === "send" ? "Sending to your phone…" : action === "send-all" ? "Sending to every test pass…" : "Taking it back off…", async () => {
       if (!testPass) return null;
       if (before && !(await before())) return { kind: "err", text: "Couldn't save your changes, so nothing was sent." };
-      const res = await call(`updates/${updateId}/test`, "POST", { serial: testPass.serial, action });
-      return res.ok && res.result ? describeTest(res.result, action === "send") : { kind: "err", text: res.error ?? "Something went wrong. Nothing was sent." };
+      const res = await call(`updates/${updateId}/test`, "POST", action === "send-all" ? { action } : { serial: testPass.serial, action });
+      return res.ok && res.result ? describeTest(res.result, action !== "reset") : { kind: "err", text: res.error ?? "Something went wrong. Nothing was sent." };
     });
 
-  const setState = (updateId: string, action: "lock" | "unlock" | "discard" | "clear-pass", done: string, after?: () => void) =>
+  const setState = (
+    updateId: string,
+    action: "lock" | "unlock" | "discard" | "clear-pass",
+    done: string,
+    after?: () => void,
+    allowNoBanner?: boolean,
+  ) =>
     run("Working…", async () => {
-      const res = await call(`updates/${updateId}/state`, "POST", { action });
+      const res = await call(`updates/${updateId}/state`, "POST", allowNoBanner ? { action, allowNoBanner: true } : { action });
       if (!res.ok) return { kind: "err", text: res.error ?? "That didn't work." };
       after?.();
       return { kind: "ok", text: done };
     });
 
-  const push = (updateId: string) =>
+  const push = (updateId: string, allowNoBanner: boolean) =>
     run("Pushing to pass holders…", async () => {
-      const res = await call(`updates/${updateId}/push`, "POST");
+      const res = await call(`updates/${updateId}/push`, "POST", allowNoBanner ? { allowNoBanner: true } : {});
       if (!res.ok || !res.result) return { kind: "err", text: res.error ?? "The push didn't go out." };
       const r = res.result;
       return {
@@ -228,13 +239,19 @@ export default function SendUpdate({
                 Take it back off
               </button>
             )}
+            {onPhones > 1 && (
+              <button type="button" onClick={() => sendTest(update.id, "send-all", before)} disabled={Boolean(busy) || Boolean(blocked)} className={smallBtn}>
+                Send test push to all {onPhones} test passes
+              </button>
+            )}
             <button type="button" onClick={makeTestPass} disabled={Boolean(busy)} className={smallBtn}>
               Make another test pass
             </button>
           </div>
           <p className="mt-3 text-[11px] leading-snug text-muted">
             Your test pass changes to exactly this update: its pass design, links and banner. Apple shows a banner only when the message
-            changes — to see the same one again, take it back off first.
+            changes — to see the same one again, take it back off first. A test push only ever goes to test passes.{" "}
+            {testPass.daysLeft > 1 ? `This test pass works for ${testPass.daysLeft} more days.` : "This test pass stops working within a day — make another."}
           </p>
         </>
       )}
@@ -339,7 +356,7 @@ export default function SendUpdate({
                     return res.ok;
                   }}
                   onSaved={() => run("Saving…", async () => ({ kind: "ok", text: "Saved. Nothing has been sent to anyone." }))}
-                  onLock={() => setState(selected.id, "lock", "Locked into Standby. It's ready to push; nothing has been sent.")}
+                  onLock={(allowNoBanner) => setState(selected.id, "lock", "Locked into Standby. It's ready to push; nothing has been sent.", undefined, allowNoBanner)}
                   onDiscard={() => {
                     if (!window.confirm(`Discard “${selected.label}”? This can't be undone.`)) return;
                     setState(selected.id, "discard", "Discarded.", () => setSelectedId(null));
@@ -376,6 +393,12 @@ export default function SendUpdate({
                         </Row>
                       )}
                     </dl>
+                    {selected.status === "standby" && selected.noBanner && (
+                      <p className="mt-3 rounded-xl bg-gold/15 px-3 py-2 text-[11px] leading-snug text-ink">
+                        The live pass already says exactly this, in the same place. Pushing it would update passes with no lock-screen banner.
+                        Unlock it to change the wording.
+                      </p>
+                    )}
                     {selected.status === "standby" && selected.staged && selected.stale && (
                       <p className="mt-3 rounded-xl bg-gold/15 px-3 py-2 text-[11px] leading-snug text-ink">
                         The live pass has changed since this update&apos;s pass was staged. Pushing it would replace the live pass with this staged
@@ -390,7 +413,7 @@ export default function SendUpdate({
                       <section className="rounded-2xl border border-line bg-white p-4">
                         <h3 className="text-sm font-semibold text-ink">Push to pass holders</h3>
                         {liveSending ? (
-                          <PushConfirm audience={audience} update={selected} busy={Boolean(busy)} onPush={() => push(selected.id)} />
+                          <PushConfirm audience={audience} update={selected} busy={Boolean(busy)} onPush={(allowNoBanner) => push(selected.id, allowNoBanner)} />
                         ) : (
                           <>
                             <p className="mt-1.5 text-xs leading-relaxed text-muted">
@@ -446,9 +469,31 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
+/**
+ * Shown when an update's banner message is already what the live pass says. Apple only
+ * announces a change, so the update would arrive silently — the operator has to say
+ * that is what they want before it can be locked or pushed.
+ */
+function NoBannerWarning({ checked, onChange, verb }: { checked: boolean; onChange: (v: boolean) => void; verb: string }) {
+  return (
+    <div className="mt-3 rounded-xl bg-gold/15 px-3 py-2 text-[11px] leading-snug text-ink">
+      <p>
+        <span className="font-semibold">No banner would show.</span>{" "}
+        The live pass already says exactly this, in the same place, and Apple only shows a banner when the text changes. Change the
+        wording to get a banner.
+      </p>
+      <label className="mt-2 flex cursor-pointer items-start gap-2">
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5" />
+        <span>{verb} anyway, without a banner.</span>
+      </label>
+    </div>
+  );
+}
+
 /** The final confirmation. Only reachable when live sending is switched on. */
-function PushConfirm({ audience, update, busy, onPush }: { audience: number; update: UpdateItem; busy: boolean; onPush: () => void }) {
+function PushConfirm({ audience, update, busy, onPush }: { audience: number; update: UpdateItem; busy: boolean; onPush: (allowNoBanner: boolean) => void }) {
   const [confirming, setConfirming] = useState(false);
+  const [allowNoBanner, setAllowNoBanner] = useState(false);
   if (!confirming) {
     return (
       <button type="button" disabled={busy} onClick={() => setConfirming(true)} className="mt-3 h-10 w-full rounded-full bg-gold text-sm font-bold text-ink-deep hover:bg-gold-deep disabled:opacity-40">
@@ -459,15 +504,23 @@ function PushConfirm({ audience, update, busy, onPush }: { audience: number; upd
   return (
     <div className="mt-3 rounded-xl border border-ink p-3">
       <p className="text-sm font-semibold text-ink">
-        This will notify {audience} {audience === 1 ? "person" : "people"}.
+        {update.noBanner || !update.message
+          ? `This will update the pass for ${audience} ${audience === 1 ? "person" : "people"}, with no banner.`
+          : `This will notify ${audience} ${audience === 1 ? "person" : "people"}.`}
       </p>
+      {update.noBanner && <NoBannerWarning checked={allowNoBanner} onChange={setAllowNoBanner} verb="Push it" />}
       <p className="mt-1 text-xs leading-relaxed text-muted">
         {update.message ? `Banner: “${update.message}”. ` : "No banner — a silent update. "}
         {update.staged ? "The staged pass becomes the live pass. " : ""}
         It can&apos;t be undone or sent twice.
       </p>
       <div className="mt-3 flex gap-2">
-        <button type="button" disabled={busy} onClick={onPush} className="h-9 flex-1 rounded-full bg-gold text-sm font-bold text-ink-deep hover:bg-gold-deep disabled:opacity-40">
+        <button
+          type="button"
+          disabled={busy || (update.noBanner && !allowNoBanner)}
+          onClick={() => onPush(allowNoBanner)}
+          className="h-9 flex-1 rounded-full bg-gold text-sm font-bold text-ink-deep hover:bg-gold-deep disabled:opacity-40"
+        >
           Send
         </button>
         <button type="button" disabled={busy} onClick={() => setConfirming(false)} className="h-9 flex-1 rounded-full border border-line text-sm font-medium text-ink">
@@ -503,7 +556,7 @@ function DraftEditor({
   busy: boolean;
   save: (body: unknown) => Promise<boolean>;
   onSaved: () => void;
-  onLock: () => void;
+  onLock: (allowNoBanner: boolean) => void;
   onDiscard: () => void;
   onClearPass: () => void;
   renderTest: (update: UpdateItem, before?: () => Promise<boolean>, blocked?: string | null) => React.ReactNode;
@@ -514,6 +567,7 @@ function DraftEditor({
   const [placement, setPlacement] = useState<"back" | "front">(update.placement);
   const [linkAction, setLinkAction] = useState(update.linkAction ?? "");
   const [linkDestination, setLinkDestination] = useState(update.linkDestination ?? "");
+  const [allowNoBanner, setAllowNoBanner] = useState(false);
 
   const text = message.replace(/\s+/g, " ").trim();
   const dirty =
@@ -669,10 +723,11 @@ function DraftEditor({
         <p className="mt-1.5 text-xs leading-relaxed text-muted">
           Standby is read-only: the update sits ready to push, exactly as you tested it. Editing it later means unlocking and testing again.
         </p>
+        {update.noBanner && !dirty && <NoBannerWarning checked={allowNoBanner} onChange={setAllowNoBanner} verb="Lock it" />}
         <button
           type="button"
-          onClick={onLock}
-          disabled={busy || dirty || !update.tested || !hasContent}
+          onClick={() => onLock(allowNoBanner)}
+          disabled={busy || dirty || !update.tested || !hasContent || (update.noBanner && !allowNoBanner)}
           className="mt-3 h-10 w-full rounded-full bg-ink text-sm font-semibold text-white hover:bg-ink-deep disabled:opacity-40"
         >
           Lock into Standby

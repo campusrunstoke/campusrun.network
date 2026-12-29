@@ -5,6 +5,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { offerClaims, passes, walletCampaigns } from "@/lib/db/schema";
 import { normalizeUsPhone, offerPageSchema, smsConsentText } from "@/lib/offer";
+import { isSerial } from "@/lib/wallet/ids";
 
 export const runtime = "nodejs";
 
@@ -21,7 +22,7 @@ const schema = z.object({
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ serial: string }> }) {
   const { serial } = await ctx.params;
-  if (!/^[0-9a-f]{32}$/.test(serial)) return NextResponse.json({ ok: false, error: "not found" }, { status: 404 });
+  if (!isSerial(serial)) return NextResponse.json({ ok: false, error: "not found" }, { status: 404 });
 
   const parsed = schema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ ok: false, error: "Something was off — try again." }, { status: 422 });
@@ -34,8 +35,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ serial: st
   // Consent only counts with a number attached.
   const smsOptIn = Boolean(phone) && parsed.data.smsOptIn;
 
-  const [pass] = await db.select({ campaignId: passes.campaignId, cardId: passes.cardId }).from(passes).where(eq(passes.serial, serial)).limit(1);
+  const [pass] = await db.select({ campaignId: passes.campaignId, cardId: passes.cardId, isTest: passes.isTest }).from(passes).where(eq(passes.serial, serial)).limit(1);
   if (!pass) return NextResponse.json({ ok: false, error: "not found" }, { status: 404 });
+  // An operator's test pass: nothing is saved, nobody is enrolled for texts, nothing is counted.
+  if (pass.isTest) return NextResponse.json({ ok: true, test: true });
 
   // The consent record is the wording this campaign's page showed, built here on the
   // server — never taken from the request — plus the time they agreed.

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { passes, type Pass } from "@/lib/db/schema";
-import { tokenMatchesHash } from "./ids";
+import { testPassExpired, tokenMatchesHash } from "./ids";
 
 /**
  * Every authenticated Apple web-service call carries `Authorization: ApplePass <token>`,
@@ -20,5 +20,8 @@ export async function authenticatePass(
   const [pass] = await db.select().from(passes).where(eq(passes.serial, serial)).limit(1);
   if (!pass) return null;
   if (!tokenMatchesHash(token, pass.authTokenHash)) return null;
+  // A test pass past its time is refused like an unknown pass: it can't register,
+  // refresh or be re-downloaded. Never true for a pass a person holds.
+  if (testPassExpired(pass)) return null;
   return pass;
 }

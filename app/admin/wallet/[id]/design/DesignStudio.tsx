@@ -86,7 +86,7 @@ export default function DesignStudio({
   const [logoDirty, setLogoDirty] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  const [test, setTest] = useState<{ url: string; qr: string } | null>(null);
+  const [test, setTest] = useState<{ url: string; qr: string; days: number } | null>(null);
   const [previews, setPreviews] = useState<{ poster: string | null; banner: string | null }>({ poster: null, banner: null });
 
   /* --------------------------------- history -------------------------------- */
@@ -393,11 +393,13 @@ export default function DesignStudio({
   async function makeTest() {
     setMsg(null);
     setBusy("Making a test pass…");
-    const res = await fetch(`/api/admin/wallet/campaigns/${campaignId}/preview`, { method: "POST" });
+    // A real test pass, the same kind Send update uses: it can receive a test push and
+    // its buttons go through the tracked links. It is flagged, so nothing it does is counted.
+    const res = await fetch(`/api/admin/wallet/campaigns/${campaignId}/test-pass`, { method: "POST" });
     const json = await res.json().catch(() => ({}));
     setBusy(null);
     if (!res.ok) return setMsg({ kind: "err", text: json.error ?? "Couldn't make a test pass." });
-    setTest({ url: json.url, qr: json.qr });
+    setTest({ url: json.url, qr: json.qr, days: json.days });
   }
 
   const logoUrl = design.logoAssetId ? assetUrl(design.logoAssetId) : existing.logo ? `${saveBase}/artwork/logo` : null;
@@ -583,7 +585,7 @@ export default function DesignStudio({
 
           {tab === "test" && !staging && (
             <div className="space-y-4">
-              <Panel title="Test on your phone" hint="Builds a real Apple Wallet pass from the last saved version. Test passes never count toward results.">
+              <Panel title="Test on your phone" hint="Makes a real Apple Wallet pass from the last saved version, marked as a test pass. Test passes never count toward results and are never sent a real update.">
                 {dirty && <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">You have unsaved changes — save first so the test pass includes them.</p>}
                 <Btn kind="ink" onClick={makeTest} disabled={Boolean(busy)}>Make a test pass</Btn>
                 {test && (
@@ -593,8 +595,8 @@ export default function DesignStudio({
                     <ol className="min-w-0 flex-1 list-decimal space-y-1.5 pl-4 text-sm text-ink">
                       <li>Point your iPhone camera at the QR and tap the link.</li>
                       <li>Tap <b>Add</b> — check the front, the buttons under it, and the back (tap ⓘ).</li>
-                      <li>Tapping links works, but isn&apos;t counted — it&apos;s a test.</li>
-                      <li>Delete the test pass from Wallet when you&apos;re done. The link works for 2 hours.</li>
+                      <li>Tapping links works and goes through the tracked links, but isn&apos;t counted — it&apos;s a test.</li>
+                      <li>Keep it: <b>Send update</b> can send test banners to this pass. It works for {test.days} days.</li>
                     </ol>
                   </div>
                 )}
