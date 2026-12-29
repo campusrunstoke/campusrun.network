@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { walletCampaigns, walletLinks } from "@/lib/db/schema";
 import { getCurrentAdmin } from "@/lib/auth/session";
 import { designSaveSchema } from "@/lib/validation";
+import { posterBoardLocked, POSTER_BOARD_LOCKED_MESSAGE } from "@/lib/wallet/staged";
 
 export const runtime = "nodejs";
 
@@ -26,6 +27,18 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string 
     );
   }
   const { design, fields, links } = parsed.data;
+
+  // A live poster on the legacy board is only moved to the iOS 27 board inside an update.
+  if (design.posterBoard === "exact") {
+    const [current] = await db
+      .select({ posterBoard: walletCampaigns.posterBoard, backgroundPng: walletCampaigns.backgroundPng })
+      .from(walletCampaigns)
+      .where(eq(walletCampaigns.id, id))
+      .limit(1);
+    if (current && posterBoardLocked(current)) {
+      return NextResponse.json({ ok: false, error: POSTER_BOARD_LOCKED_MESSAGE }, { status: 409 });
+    }
+  }
 
   const found = await db.transaction(async (tx) => {
     const [updated] = await tx

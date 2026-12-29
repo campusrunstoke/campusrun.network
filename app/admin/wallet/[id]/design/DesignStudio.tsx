@@ -4,7 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ARTBOARDS,
+  ARTBOARD_LABELS,
+  boardSize,
+  convertPosterToExact,
+  designBoard,
   emptyDesign,
   newId,
   renderArtboard,
@@ -15,7 +18,7 @@ import {
 import type { DesignSave } from "@/lib/validation";
 import ArtboardCanvas from "./ArtboardCanvas";
 import PassPreview from "./PassPreview";
-import { BackgroundProps, Btn, FieldsPanel, LayerList, LayerProps, LinksPanel, Panel, toHex } from "./panels";
+import { BackgroundProps, Btn, FieldsPanel, LayerList, LayerProps, LinksPanel, Panel, Toggle, toHex } from "./panels";
 
 type Fields = DesignSave["fields"];
 type LinkRow = DesignSave["links"][number];
@@ -75,7 +78,13 @@ export default function DesignStudio({
   const router = useRouter();
   const [tab, setTab] = useState<Tab>("artwork");
   const [board, setBoard] = useState<ArtboardKey>("poster");
-  const [design, setDesign] = useState<Design>(() => initialDesign ?? emptyDesign(toHex(initialFields.bgColor)));
+  // A pass with no poster yet starts on the iOS 27 board. One that already has a poster
+  // opens at the size that poster is, and only moves when someone asks it to.
+  const [design, setDesign] = useState<Design>(
+    () => initialDesign ?? emptyDesign(toHex(initialFields.bgColor), existing.poster ? "legacy" : "exact"),
+  );
+  const posterBoard = designBoard(design);
+  const sizeOf = useCallback((k: ArtboardKey) => boardSize(k, posterBoard), [posterBoard]);
   const [fields, setFields] = useState<Fields>(initialFields);
   const [links, setLinks] = useState<LinkRow[]>(initialLinks);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -97,12 +106,13 @@ export default function DesignStudio({
   const lastPush = useRef(0);
   const [canUndo, setCanUndo] = useState(false);
 
-  const update = useCallback((next: Design, live = false) => {
+  // `own`: always its own undo step, even straight after another edit.
+  const update = useCallback((next: Design, live = false, own = false) => {
     setDesign(next);
     setDirty(true);
     if (live) return;
     const now = Date.now();
-    if (now - lastPush.current > 700) {
+    if (own || now - lastPush.current > 700) {
       history.current = [...history.current.slice(-49), committed.current];
       lastPush.current = now;
       setCanUndo(true);
@@ -161,11 +171,11 @@ export default function DesignStudio({
     const t = setTimeout(() => {
       const out: { poster: string | null; banner: string | null } = { poster: null, banner: null };
       for (const k of ["poster", "banner"] as const) {
-        const { w, h } = ARTBOARDS[k];
+        const { w, h } = sizeOf(k);
         const full = document.createElement("canvas");
         full.width = w;
         full.height = h;
-        renderArtboard(full.getContext("2d")!, k, design[k], images);
+        renderArtboard(full.getContext("2d")!, { w, h }, design[k], images);
         const small = document.createElement("canvas");
         small.width = 375;
         small.height = Math.round((h / w) * 375);
@@ -175,7 +185,7 @@ export default function DesignStudio({
       setPreviews(out);
     }, 350);
     return () => clearTimeout(t);
-  }, [design, images, fontsVersion]);
+  }, [design, images, fontsVersion, sizeOf]);
 
   /* -------------------------------- shortcuts -------------------------------- */
   const active = design[board];
@@ -260,7 +270,7 @@ export default function DesignStudio({
     const img = new Image();
     img.onload = () => {
       setImages((m) => new Map(m).set(asset.id, img));
-      const { w: W, h: H } = ARTBOARDS[board];
+      const { w: W, h: H } = sizeOf(board);
       const s = Math.min((W * 0.6) / img.naturalWidth, (H * 0.6) / img.naturalHeight, 1);
       const w = Math.round(img.naturalWidth * s), h = Math.round(img.naturalHeight * s);
       const layer: Layer = { id: newId(), type: "image", assetId: asset.id, x: Math.round((W - w) / 2), y: Math.round((H - h) / 2), w, h, opacity: 1, name: asset.name };
@@ -271,7 +281,7 @@ export default function DesignStudio({
   }
 
   function addText() {
-    const { h: H } = ARTBOARDS[board];
+    const { h: H } = sizeOf(board);
     const font = design.fonts[0] ? `asset:${design.fonts[0].assetId}` : "Helvetica Neue";
     const layer: Layer = {
       id: newId(), type: "text", text: "Your headline", font, size: board === "poster" ? 120 : 80, weight: 700,
@@ -282,7 +292,7 @@ export default function DesignStudio({
   }
 
   function addGlow() {
-    const { w: W, h: H } = ARTBOARDS[board];
+    const { w: W, h: H } = sizeOf(board);
     const layer: Layer = { id: newId(), type: "glow", x: Math.round(W * 0.8), y: Math.round(H * 0.2), r: Math.round(Math.min(W, H) * 0.45), inner: "#ffffff", mid: "#73E8FF", opacity: 1 };
     update({ ...design, [board]: { ...design[board], layers: [...design[board].layers, layer] } });
     setSelectedId(layer.id);
@@ -320,12 +330,23 @@ export default function DesignStudio({
       if (!res.ok) continue;
       if (k === "logo") next.logoAssetId = json.asset.id;
       else {
-        const { w, h } = ARTBOARDS[k];
+        const { w, h } = sizeOf(k);
         next[k] = { ...next[k], layers: [{ id: newId(), type: "image", assetId: json.asset.id, x: 0, y: 0, w, h, opacity: 1, name: `Current ${k}` }, ...next[k].layers] };
       }
     }
     update(next);
     setBusy(null);
+  }
+
+  /** Move a legacy poster onto the iOS 27 board: scaled as one piece, centred, never stretched. */
+  function moveToExact() {
+    update(convertPosterToExact(design), false, true);
+    setBoard("poster");
+    setSelectedId(null);
+    setMsg({
+      kind: "ok",
+      text: "Moved to the iOS 27 poster size (1074×1344). Nothing was stretched: the artwork was scaled down as one piece and centred. Adjust the layers to the guides before you save. Undo puts it back.",
+    });
   }
 
   /* ---------------------------------- save ----------------------------------- */
@@ -354,19 +375,34 @@ export default function DesignStudio({
 
       // Export both artboards at full size with the same renderer the editor uses.
       await document.fonts.ready;
+      let lossy = false;
       for (const k of ["poster", "banner"] as const) {
-        const { w, h } = ARTBOARDS[k];
+        const { w, h } = sizeOf(k);
         const c = document.createElement("canvas");
         c.width = w;
         c.height = h;
-        renderArtboard(c.getContext("2d")!, k, design[k], images);
+        renderArtboard(c.getContext("2d")!, { w, h }, design[k], images);
         // Lossless PNG when it fits the upload limit, so repeated saves never degrade the
         // art; a very detailed poster falls back to high-quality JPEG.
-        const toBlob = (type: string, q?: number) => new Promise<Blob>((r) => c.toBlob((b) => r(b!), type, q));
-        let blob = await toBlob("image/png");
-        if (blob.size > 3_800_000) blob = await toBlob("image/jpeg", 0.95);
-        const up = await fetch(`${saveBase}/artwork/${k}`, { method: "PUT", body: blob });
-        if (!up.ok) throw new Error(`couldn't save the ${k} image`);
+        const toBlob = (type: string, q?: number) => new Promise<Blob | null>((r) => c.toBlob(r, type, q));
+        let blob = (await toBlob("image/png"))!;
+        const exact = k === "poster" && posterBoard === "exact";
+        if (exact && blob.size > 3_800_000) {
+          // Still lossless: browsers that can write WebP do so without loss at quality 1,
+          // and it is smaller than PNG. Others hand back a PNG, which is ignored here.
+          const webp = await toBlob("image/webp", 1);
+          if (webp && webp.type === "image/webp" && webp.size < blob.size) blob = webp;
+        }
+        if (blob.size > 3_800_000) {
+          blob = (await toBlob("image/jpeg", 0.95))!;
+          lossy = true;
+        }
+        // The server sizes the poster for the board it was drawn on.
+        const up = await fetch(`${saveBase}/artwork/${k}${k === "poster" ? `?board=${posterBoard}` : ""}`, { method: "PUT", body: blob });
+        if (!up.ok) {
+          const why = await up.json().catch(() => ({}));
+          throw new Error(why.error ?? `couldn't save the ${k} image`);
+        }
       }
       if (logoDirty && design.logoAssetId) {
         const logo = await (await fetch(assetUrl(design.logoAssetId))).blob();
@@ -378,9 +414,10 @@ export default function DesignStudio({
       setTest(null);
       setMsg({
         kind: "ok",
-        text: staging
+        text: (staging
           ? "Saved to this update. The live pass hasn't changed. Go back to the update to send it to your phone."
-          : "Saved. New passes use this design now — test it on your phone.",
+          : "Saved. New passes use this design now — test it on your phone."
+        ).concat(lossy ? " The artwork was too detailed to store without loss, so it was saved as a high-quality JPEG; fine text in it may look slightly softer." : ""),
       });
       router.refresh();
     } catch (e) {
@@ -403,7 +440,9 @@ export default function DesignStudio({
   }
 
   const logoUrl = design.logoAssetId ? assetUrl(design.logoAssetId) : existing.logo ? `${saveBase}/artwork/logo` : null;
-  const { w: BW, h: BH } = ARTBOARDS[board];
+  const { w: BW, h: BH } = sizeOf(board);
+  // A live poster on the older size is moved inside an update, never from here.
+  const canConvert = Boolean(staging) || !existing.poster;
 
   /* --------------------------------- layout ---------------------------------- */
   return (
@@ -465,7 +504,7 @@ export default function DesignStudio({
                   <div className="flex rounded-full border border-line bg-white p-1">
                     {(["poster", "banner"] as const).map((k) => (
                       <button key={k} onClick={() => { setBoard(k); setSelectedId(null); }} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${board === k ? "bg-ink text-white" : "text-ink/70 hover:text-ink"}`}>
-                        {ARTBOARDS[k].label}
+                        {ARTBOARD_LABELS[k]}
                       </button>
                     ))}
                   </div>
@@ -475,6 +514,21 @@ export default function DesignStudio({
                     Show Apple’s text on the art
                   </label>
                 </div>
+                {board === "poster" && posterBoard === "legacy" && (
+                  <div className={`mb-3 rounded-xl border px-3 py-2.5 text-xs leading-relaxed ${canConvert ? "border-gold bg-gold/10 text-ink" : "border-line bg-fill text-muted"}`}>
+                    {canConvert ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 flex-1">
+                          <b>This poster is on the older size (1125×1755).</b> iOS 27 posters are 1074×1344: Apple&apos;s own shape, and a much smaller pass to download.
+                          Moving it scales the artwork down as one piece and centres it; nothing is stretched.
+                        </span>
+                        <Btn kind="ink" onClick={moveToExact}>Move to the iOS 27 size</Btn>
+                      </div>
+                    ) : (
+                      <>This pass is on the older poster size (1125×1755) and stays on it. To move it to the iOS 27 size, start an update on the campaign page and edit the pass there. The live pass only changes when that update is pushed.</>
+                    )}
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2 pb-3">
                   <Btn kind="ink" onClick={addImage}>+ Image</Btn>
                   <Btn kind="ink" onClick={addText}>+ Text</Btn>
@@ -486,6 +540,8 @@ export default function DesignStudio({
                 <div className={`mx-auto rounded-2xl bg-[repeating-conic-gradient(#e5e5ea_0%_25%,#f5f5f7_0%_50%)] bg-[length:16px_16px] p-4 ${board === "poster" ? "max-w-[440px]" : ""}`}>
                   <ArtboardCanvas
                     boardKey={board}
+                    posterBoard={posterBoard}
+                    showLogoGuide={posterBoard === "legacy" || fields.posterLogo}
                     board={active}
                     images={images}
                     fontsVersion={fontsVersion}
@@ -516,7 +572,7 @@ export default function DesignStudio({
                         <Btn onClick={() => {
                           const other: ArtboardKey = board === "poster" ? "banner" : "poster";
                           update({ ...design, [other]: { ...design[other], layers: [...design[other].layers, { ...selected, id: newId() }] } });
-                          setMsg({ kind: "ok", text: `Copied to the ${ARTBOARDS[other].label} — position it there.` });
+                          setMsg({ kind: "ok", text: `Copied to the ${ARTBOARD_LABELS[other]} — position it there.` });
                         }}>Copy to {board === "poster" ? "banner" : "poster"}</Btn>
                       </div>
                     </>
@@ -549,6 +605,16 @@ export default function DesignStudio({
                     </div>
                     <Btn onClick={uploadLogo}>{logoUrl ? "Replace" : "Upload"}</Btn>
                   </div>
+                  {posterBoard === "exact" && (
+                    <div className="mt-3">
+                      <Toggle
+                        checked={fields.posterLogo}
+                        onChange={(v) => { setFields({ ...fields, posterLogo: v }); setDirty(true); }}
+                        label="Show logo on the poster"
+                        hint="Off keeps your logo saved, and on the older-iPhone banner, but leaves it off the iOS 27 poster."
+                      />
+                    </div>
+                  )}
                 </Panel>
                 <Panel title="Brand fonts" hint="For text you add to the artwork. Upload the brand's .otf / .ttf / .woff.">
                   {design.fonts.length > 0 && (
@@ -579,7 +645,7 @@ export default function DesignStudio({
                 </ol>
                 <div className="mt-3"><Link href={backHref} className="text-sm font-semibold text-ink underline underline-offset-4">Back to the update →</Link></div>
               </Panel>
-              <PassPreview wide posterUrl={previews.poster} bannerUrl={previews.banner} logoUrl={logoUrl} brand={brand} fields={fields} links={links} />
+              <PassPreview wide posterBoard={posterBoard} posterUrl={previews.poster} bannerUrl={previews.banner} logoUrl={logoUrl} brand={brand} fields={fields} links={links} />
             </div>
           )}
 
@@ -607,7 +673,7 @@ export default function DesignStudio({
                 </p>
                 <div className="mt-3"><Link href={`/admin/wallet/${campaignId}#cards`} className="text-sm font-semibold text-ink underline underline-offset-4">Go to Cards →</Link></div>
               </Panel>
-              <PassPreview wide posterUrl={previews.poster} bannerUrl={previews.banner} logoUrl={logoUrl} brand={brand} fields={fields} links={links} />
+              <PassPreview wide posterBoard={posterBoard} posterUrl={previews.poster} bannerUrl={previews.banner} logoUrl={logoUrl} brand={brand} fields={fields} links={links} />
             </div>
           )}
         </div>
@@ -617,7 +683,7 @@ export default function DesignStudio({
           <aside className="lg:sticky lg:top-20 lg:self-start">
             <div className="rounded-2xl border border-line bg-white p-4">
               <div className="mb-3 text-sm font-semibold text-ink">Live preview</div>
-              <PassPreview posterUrl={previews.poster} bannerUrl={previews.banner} logoUrl={logoUrl} brand={brand} fields={fields} links={links} />
+              <PassPreview posterBoard={posterBoard} posterUrl={previews.poster} bannerUrl={previews.banner} logoUrl={logoUrl} brand={brand} fields={fields} links={links} />
               <p className="mt-3 text-[11px] leading-relaxed text-muted">A close guide — Apple has the final say on its own text. Check with “Test on my phone”.</p>
             </div>
           </aside>

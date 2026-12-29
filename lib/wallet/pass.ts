@@ -146,6 +146,68 @@ function buildBackFields(
 }
 
 /**
+ * The image files a pass carries, by their name in the bundle.
+ *
+ * A campaign's own artwork falls back to the Campus Run placeholders, so a campaign with
+ * no design set still produces a valid, installable pass.
+ *
+ * Two poster boards, two file sets:
+ *   legacy — exactly the files these passes have always had, in the same order, so a pass
+ *            on the legacy board is byte-for-byte what it was.
+ *   exact  — the poster at Apple's own size in @1x/@2x/@3x, only when the pass has a
+ *            poster layout; the poster's logo (primaryLogo) when it is switched on; and no
+ *            background.png, which neither posterGeneric nor the coupon fallback reads.
+ * logo.png stays in both: it is what the older-iPhone coupon layout shows.
+ */
+export function passImages(
+  campaign: Pick<
+    WalletCampaign,
+    | "passStyle" | "posterBoard" | "posterLogo"
+    | "logoPng" | "iconPng" | "stripPng" | "backgroundPng"
+    | "artwork2xPng" | "artwork1xPng"
+    | "primaryLogoPng" | "primaryLogo2xPng" | "primaryLogo1xPng"
+  >,
+): Record<string, Buffer> {
+  const png = (b64: string | null) => (b64 ? Buffer.from(b64, "base64") : null);
+  const logo = png(campaign.logoPng);
+  const icon = png(campaign.iconPng);
+  const strip = png(campaign.stripPng);
+  const background = png(campaign.backgroundPng);
+  const art: Record<string, Buffer> = { ...passAssets };
+  if (icon) { art["icon.png"] = icon; art["icon@2x.png"] = icon; }
+  if (logo) { art["logo.png"] = logo; art["logo@2x.png"] = logo; }
+  if (strip) { art["strip.png"] = strip; art["strip@2x.png"] = strip; }
+
+  if (campaign.posterBoard !== "exact") {
+    if (background) {
+      // Poster event tickets read artwork.png and render it crisp and full-bleed.
+      // background.png is the legacy eventTicket asset, which iOS blurs and darkens —
+      // supplying both means the poster style looks right and older layouts still work.
+      art["background.png"] = background;
+      art["background@2x.png"] = background;
+      art["artwork.png"] = background;
+      art["artwork@2x.png"] = background;
+    }
+    return art;
+  }
+
+  if (campaign.passStyle !== "poster") return art;
+  if (background) {
+    const x2 = png(campaign.artwork2xPng), x1 = png(campaign.artwork1xPng);
+    if (x1) art["artwork.png"] = x1;
+    if (x2) art["artwork@2x.png"] = x2;
+    art["artwork@3x.png"] = background;
+  }
+  if (campaign.posterLogo) {
+    const x3 = png(campaign.primaryLogoPng), x2 = png(campaign.primaryLogo2xPng), x1 = png(campaign.primaryLogo1xPng);
+    if (x1) art["primaryLogo.png"] = x1;
+    if (x2) art["primaryLogo@2x.png"] = x2;
+    if (x3) art["primaryLogo@3x.png"] = x3;
+  }
+  return art;
+}
+
+/**
  * `update` is a Send update's message for this pass. Left out, the pass carries the
  * campaign's live message (the last update that was pushed), and when there has never
  * been one it is built exactly as it always was — the same fields, in the same order.
@@ -169,26 +231,7 @@ export async function buildPass(
       ? l.destination.replaceAll("{pass}", pass.serial)
       : `${base}/r/${pass.serial}/${l.action}`;
 
-  // Per-campaign artwork falls back to the Campus Run placeholders, so a campaign with
-  // no design set still produces a valid, installable pass.
-  const png = (b64: string | null) => (b64 ? Buffer.from(b64, "base64") : null);
-  const logo = png(campaign.logoPng);
-  const icon = png(campaign.iconPng);
-  const strip = png(campaign.stripPng);
-  const background = png(campaign.backgroundPng);
-  const art: Record<string, Buffer> = { ...passAssets };
-  if (icon) { art["icon.png"] = icon; art["icon@2x.png"] = icon; }
-  if (logo) { art["logo.png"] = logo; art["logo@2x.png"] = logo; }
-  if (strip) { art["strip.png"] = strip; art["strip@2x.png"] = strip; }
-  if (background) {
-    // Poster event tickets read artwork.png and render it crisp and full-bleed.
-    // background.png is the legacy eventTicket asset, which iOS blurs and darkens —
-    // supplying both means the poster style looks right and older layouts still work.
-    art["background.png"] = background;
-    art["background@2x.png"] = background;
-    art["artwork.png"] = background;
-    art["artwork@2x.png"] = background;
-  }
+  const art = passImages(campaign);
 
   // Decide style before constructing: `semantics` is a constructor prop (pk.props is a
   // read-only getter), and Apple requires the full set or the poster layout falls back.

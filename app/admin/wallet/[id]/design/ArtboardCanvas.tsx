@@ -2,14 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ARTBOARDS,
-  SAFE_ZONES,
+  POSTER_GUIDES,
+  boardSize,
   layerBounds,
   renderArtboard,
   type Artboard,
   type ArtboardKey,
   type Bounds,
   type Layer,
+  type PosterBoard,
 } from "@/lib/wallet/design";
 
 type Drag =
@@ -25,17 +26,21 @@ const SNAP = 14; // artboard px
  */
 export default function ArtboardCanvas({
   boardKey,
+  posterBoard,
   board,
   images,
   fontsVersion,
   selectedId,
   showGuides,
+  showLogoGuide,
   apple,
   onSelect,
   onChange,
   onCommit,
 }: {
   boardKey: ArtboardKey;
+  posterBoard: PosterBoard; // which size the poster is drawn at
+  showLogoGuide: boolean; // off when the logo is switched off the poster
   board: Artboard;
   images: Map<string, CanvasImageSource>;
   fontsVersion: number;
@@ -46,7 +51,8 @@ export default function ArtboardCanvas({
   onChange: (layer: Layer) => void; // live, during a drag
   onCommit: () => void; // drag finished — one undo step
 }) {
-  const { w: W, h: H } = ARTBOARDS[boardKey];
+  const { w: W, h: H } = boardSize(boardKey, posterBoard);
+  const guides = boardKey === "poster" ? POSTER_GUIDES[posterBoard] : null;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [snapLines, setSnapLines] = useState<{ v: boolean; h: boolean }>({ v: false, h: false });
   const drag = useRef<Drag | null>(null);
@@ -54,8 +60,8 @@ export default function ArtboardCanvas({
   // Redraw on any change.
   useEffect(() => {
     const ctx = canvasRef.current?.getContext("2d");
-    if (ctx) renderArtboard(ctx, boardKey, board, images);
-  }, [boardKey, board, images, fontsVersion]);
+    if (ctx) renderArtboard(ctx, { w: W, h: H }, board, images);
+  }, [W, H, board, images, fontsVersion]);
 
   // Hit boxes, measured on a scratch canvas with the same fonts the renderer uses.
   const [measure] = useState(() => (typeof document === "undefined" ? null : document.createElement("canvas").getContext("2d")));
@@ -153,21 +159,29 @@ export default function ArtboardCanvas({
         onPointerCancel={onPointerUp}
       />
 
-      {/* Where Apple draws its own text/logo — keep important art out of these. */}
-      {showGuides &&
-        SAFE_ZONES[boardKey].map((z) => (
-          <div
-            key={z.label}
-            className="pointer-events-none absolute rounded-md border-2 border-dashed border-white/80 bg-white/10"
-            style={{ left: pct(z.x, W), top: pct(z.y, H), width: pct(z.w, W), height: pct(z.h, H) }}
-          >
-            <span className="absolute left-1.5 top-1 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-              {z.label}
-            </span>
-          </div>
-        ))}
+      {/* Where Apple draws its own logo, and how far in to keep anything that matters. */}
+      {showGuides && guides && guides.inset > 0 && (
+        <div
+          className="pointer-events-none absolute rounded-sm border border-dashed border-white/80"
+          style={{ left: pct(guides.inset, 1), right: pct(guides.inset, 1), top: pct(guides.inset, 1), bottom: pct(guides.inset, 1) }}
+        >
+          <span className="absolute right-1.5 top-[40%] rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+            Keep wording and faces inside this line
+          </span>
+        </div>
+      )}
+      {showGuides && guides && showLogoGuide && (
+        <div
+          className="pointer-events-none absolute rounded-md border-2 border-dashed border-white/80 bg-white/10"
+          style={{ left: pct(guides.logo.x, W), top: pct(guides.logo.y, H), width: pct(guides.logo.w, W), height: pct(guides.logo.h, H) }}
+        >
+          <span className="absolute left-1.5 top-1 whitespace-nowrap rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+            {guides.logo.label}
+          </span>
+        </div>
+      )}
 
-      {showGuides && <AppleTextOverlay boardKey={boardKey} apple={apple} />}
+      {showGuides && <AppleTextOverlay boardKey={boardKey} apple={apple} strip={boardKey === "poster" && posterBoard === "exact"} />}
 
       {snapLines.v && <div className="pointer-events-none absolute inset-y-0 left-1/2 w-px bg-fuchsia-500" />}
       {snapLines.h && <div className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-fuchsia-500" />}
@@ -204,8 +218,13 @@ export type AppleText = {
  * Apple's wording, faded, exactly where Wallet draws it on this artboard — measured
  * from the passes on device (same numbers as the live preview). Sizes are in container
  * units of the artboard's own width, so it stays true at any zoom.
+ *
+ * On the exact poster board (`strip`) the same type sizes are used — a pass is the same
+ * width in points on either board — along the bottom of the shorter canvas, and the block
+ * is tinted to stand for the strip Apple lays over the bottom of the artwork. That
+ * placement follows Apple's description; it has not yet been compared with a phone.
  */
-function AppleTextOverlay({ boardKey, apple }: { boardKey: ArtboardKey; apple: AppleText }) {
+function AppleTextOverlay({ boardKey, apple, strip = false }: { boardKey: ArtboardKey; apple: AppleText; strip?: boolean }) {
   const value = apple.offerValue || "Your reward";
   const label = apple.offerLabel || "COUPON";
   const ghost = "pointer-events-none absolute inset-0 @container opacity-80 [text-shadow:0_0_1px_rgba(0,0,0,.35)]";
@@ -234,7 +253,12 @@ function AppleTextOverlay({ boardKey, apple }: { boardKey: ArtboardKey; apple: A
   return (
     <div className={ghost} style={sys}>
       {tag}
-      <div className="absolute inset-x-0 bottom-0 p-[4.6cqw] outline-1 outline-dashed outline-white/70" style={{ color: apple.fgColor }}>
+      <div className={`absolute inset-x-0 bottom-0 p-[4.6cqw] outline-1 outline-dashed outline-white/70 ${strip ? "bg-black/25" : ""}`} style={{ color: apple.fgColor }}>
+        {strip && (
+          <span className="absolute -top-[1px] left-[2cqw] -translate-y-full rounded-t bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold text-white [text-shadow:none]" style={{ fontFamily: "inherit" }}>
+            Apple&apos;s strip covers the art here
+          </span>
+        )}
         <div className="text-[3.5cqw] font-semibold uppercase tracking-wide" style={{ color: apple.labelColor }}>{label}</div>
         <div className="text-[7.7cqw] font-bold leading-tight">{value}</div>
         <div className="mt-[4.6cqw] text-[3.5cqw] font-semibold uppercase tracking-wide" style={{ color: apple.labelColor }}>{apple.secondaryLabel || "WHERE TO BUY"}</div>

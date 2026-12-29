@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
   const [campaign] = await db
     .insert(walletCampaigns)
     // Shared table cards are how activations run now; switch per campaign if cards go one-per-person.
-    .values({ brand: d.brand, name: d.name, venue: d.venue, cardMode: "shared", createdBy: admin.id })
+    .values({ brand: d.brand, name: d.name, venue: d.venue, cardMode: "shared", createdBy: admin.id, ...(d.passStyle ? { passStyle: d.passStyle } : {}) })
     .returning();
 
   if (d.links.length) {

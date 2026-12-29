@@ -29,8 +29,21 @@ export function campaignDesignFields(campaign: WalletCampaign): StagedFields {
     labelColor: campaign.labelColor || "rgb(200, 220, 235)",
     suppressHeaderDarkening: campaign.suppressHeaderDarkening,
     showBarcode: campaign.showBarcode,
+    posterLogo: campaign.posterLogo,
   };
 }
+
+/**
+ * A campaign whose live poster is on the legacy board stays there: the designer's own
+ * save may not move it to the iOS 27 board. That move is made inside an update, where it
+ * can be tested on a phone first and reaches the live pass only when the update is pushed.
+ * A campaign with no poster yet, or already on the exact board, isn't held back.
+ */
+export function posterBoardLocked(campaign: Pick<WalletCampaign, "posterBoard" | "backgroundPng">): boolean {
+  return Boolean(campaign.backgroundPng) && campaign.posterBoard !== "exact";
+}
+export const POSTER_BOARD_LOCKED_MESSAGE =
+  "This pass is on the older poster size. Move it to the iOS 27 size inside an update — the live pass isn't changed from here.";
 
 /** The campaign's live links in the designer's shape. */
 export function campaignDesignLinks(links: Pick<WalletLink, "action" | "label" | "destination" | "featuredType">[]): StagedLinks {
@@ -75,6 +88,12 @@ export function stagedCampaignColumns(staged: WalletUpdatePass) {
     stripPng: staged.stripPng,
     logoPng: staged.logoPng,
     iconPng: staged.iconPng,
+    posterBoard: staged.posterBoard,
+    artwork2xPng: staged.artwork2xPng,
+    artwork1xPng: staged.artwork1xPng,
+    primaryLogoPng: staged.primaryLogoPng,
+    primaryLogo2xPng: staged.primaryLogo2xPng,
+    primaryLogo1xPng: staged.primaryLogo1xPng,
   };
 }
 
@@ -115,8 +134,13 @@ export function designFingerprint(d: {
   logoPng: string | null;
 }): string {
   const links = [...d.links].sort((a, b) => a.action.localeCompare(b.action));
+  // posterLogo arrived after fingerprints were already stored on updates. Left at its
+  // default (on) it is kept out of the hash, so those stored fingerprints still match a
+  // pass that hasn't changed. The extra poster renditions are made from the images below.
+  const { posterLogo, ...rest } = d.fields;
+  const fields = posterLogo === false ? d.fields : rest;
   return createHash("sha256")
-    .update(stable([d.fields, links, d.design ?? null, sha(d.backgroundPng), sha(d.stripPng), sha(d.logoPng)]))
+    .update(stable([fields, links, d.design ?? null, sha(d.backgroundPng), sha(d.stripPng), sha(d.logoPng)]))
     .digest("hex")
     .slice(0, 32);
 }

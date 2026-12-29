@@ -169,6 +169,13 @@
       "when": 1798443151348,
       "tag": "0023_staged_standby",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798509934434,
+      "tag": "0024_poster_board",
+      "breakpoints": true
     }
   ]
 }

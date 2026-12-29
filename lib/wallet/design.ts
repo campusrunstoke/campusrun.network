@@ -7,20 +7,51 @@
  * pixels (the exported image size), never screen pixels.
  */
 
-/** Exported image sizes: iOS 27 poster artwork, and the classic coupon strip (@3x). */
-export const ARTBOARDS = {
-  poster: { w: 1125, h: 1755, label: "iOS 27 poster" },
-  banner: { w: 1125, h: 432, label: "Older iPhones (banner)" },
+/**
+ * The poster comes in two sizes.
+ *   legacy — the original 1125×1755 image. Every pass designed before the iOS 27 board
+ *            existed is on it, and stays on it until someone converts it.
+ *   exact  — Apple's poster artwork size, 358×448pt, drawn at @3x (1074×1344). The @2x
+ *            (716×896) and @1x (358×448) images are scaled from it on the server.
+ */
+export const POSTER_BOARDS = {
+  legacy: { w: 1125, h: 1755 },
+  exact: { w: 1074, h: 1344 },
 } as const;
-export type ArtboardKey = keyof typeof ARTBOARDS;
+export type PosterBoard = keyof typeof POSTER_BOARDS;
+export const isPosterBoard = (v: unknown): v is PosterBoard => v === "legacy" || v === "exact";
+/** The smaller renditions of the exact board, as pass files. */
+export const POSTER_EXACT_2X = { w: 716, h: 896 } as const;
+export const POSTER_EXACT_1X = { w: 358, h: 448 } as const;
+
+/** The older-iPhone banner: the classic coupon strip (@3x). One size, always. */
+export const BANNER_BOARD = { w: 1125, h: 432 } as const;
+
+export const ARTBOARD_LABELS = { poster: "iOS 27 poster", banner: "Older iPhones (banner)" } as const;
+export type ArtboardKey = keyof typeof ARTBOARD_LABELS;
+
+/** An artboard's exported image size, in pixels. Layer coordinates are in these pixels. */
+export function boardSize(key: ArtboardKey, posterBoard: PosterBoard): { w: number; h: number } {
+  return key === "poster" ? POSTER_BOARDS[posterBoard] : BANNER_BOARD;
+}
+
+export type Zone = { x: number; y: number; w: number; h: number; label: string };
 
 /**
- * Where Apple's logo sits over the poster art. Apple's own wording isn't a box: the
- * designer draws the real text, faded, in its measured position (AppleTextOverlay).
+ * Guides drawn over the poster while designing. None of it is exported.
+ *
+ * legacy: where Apple's logo sat, measured from passes on a phone.
+ *
+ * exact: taken from Apple's published sizes, NOT yet checked on a phone on this board —
+ * each number below is one constant so it can be corrected after a device test.
+ *   • inset — keep wording and faces inside this line (6% of each edge).
+ *   • logo  — primaryLogo's box: at most 126×30pt (378×90 here), top-left, 16pt in.
+ * Apple's own text, and the strip it sits on along the bottom, are drawn by the designer's
+ * AppleTextOverlay from the wording itself, so they need no numbers here.
  */
-export const SAFE_ZONES: Record<ArtboardKey, { x: number; y: number; w: number; h: number; label: string }[]> = {
-  poster: [{ x: 0, y: 0, w: 640, h: 230, label: "Logo" }],
-  banner: [],
+export const POSTER_GUIDES: Record<PosterBoard, { inset: number; logo: Zone }> = {
+  legacy: { inset: 0, logo: { x: 0, y: 0, w: 640, h: 230, label: "Logo" } },
+  exact: { inset: 0.06, logo: { x: 48, y: 48, w: 378, h: 90, label: "Logo · up to 126×30pt" } },
 };
 
 export type Fill =
@@ -48,6 +79,9 @@ export type Layer = ImageLayer | TextLayer | GlowLayer;
 export type Artboard = { background: Fill; layers: Layer[] };
 export type Design = {
   version: 1;
+  // The size the poster layers are laid out for. Absent = "legacy", which is every design
+  // saved before the exact board existed.
+  posterBoard?: PosterBoard;
   poster: Artboard;
   banner: Artboard;
   logoAssetId: string | null;
@@ -63,13 +97,46 @@ export const SYSTEM_FONTS = [
   "Courier New",
 ] as const;
 
-export const emptyDesign = (bg = "#003B5C"): Design => ({
+export const designBoard = (design: Pick<Design, "posterBoard"> | null | undefined): PosterBoard =>
+  design?.posterBoard === "exact" ? "exact" : "legacy";
+
+export const emptyDesign = (bg = "#003B5C", posterBoard: PosterBoard = "legacy"): Design => ({
   version: 1,
+  ...(posterBoard === "exact" ? { posterBoard } : {}),
   poster: { background: { type: "solid", color: bg }, layers: [] },
   banner: { background: { type: "solid", color: bg }, layers: [] },
   logoAssetId: null,
   fonts: [],
 });
+
+/**
+ * Move a legacy poster design onto the exact board. Nothing is stretched: the whole old
+ * canvas is scaled by one factor so it fits inside the new one, and centred. Every layer
+ * keeps its proportions and its place relative to the others; the background fill simply
+ * covers the new canvas. The new board is wider for its height, so the art ends up with
+ * room at the sides — the designer is told to check the layers against the guides.
+ * The banner and everything else in the design are untouched. Exact designs come back as is.
+ */
+export function convertPosterToExact(design: Design): Design {
+  if (designBoard(design) === "exact") return design;
+  const from = POSTER_BOARDS.legacy, to = POSTER_BOARDS.exact;
+  const s = Math.min(to.w / from.w, to.h / from.h);
+  const ox = (to.w - from.w * s) / 2, oy = (to.h - from.h * s) / 2;
+  const px = (v: number) => Math.round(v * s);
+  const layers = design.poster.layers.map((l): Layer => {
+    const at = { x: Math.round(l.x * s + ox), y: Math.round(l.y * s + oy) };
+    if (l.type === "image") return { ...l, ...at, w: Math.max(1, px(l.w)), h: Math.max(1, px(l.h)) };
+    if (l.type === "glow") return { ...l, ...at, r: Math.max(1, px(l.r)) };
+    return {
+      ...l,
+      ...at,
+      size: Math.max(4, px(l.size)),
+      letterSpacing: Math.round(l.letterSpacing * s * 100) / 100,
+      glow: l.glow ? { ...l.glow, blur: Math.round(l.glow.blur * s) } : null,
+    };
+  });
+  return { ...design, posterBoard: "exact", poster: { ...design.poster, layers } };
+}
 
 export const fontFamily = (font: string) =>
   font.startsWith("asset:") ? `"cr-${font.slice(6)}"` : `"${font}", sans-serif`;
@@ -125,11 +192,10 @@ function paintFill(ctx: Ctx, fill: Fill, w: number, h: number) {
  */
 export function renderArtboard(
   ctx: Ctx,
-  key: ArtboardKey,
+  { w, h }: { w: number; h: number },
   board: Artboard,
   images: Map<string, CanvasImageSource>,
 ) {
-  const { w, h } = ARTBOARDS[key];
   ctx.save();
   ctx.clearRect(0, 0, w, h);
   paintFill(ctx, board.background, w, h);
