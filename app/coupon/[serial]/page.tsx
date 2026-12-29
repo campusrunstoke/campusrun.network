@@ -5,6 +5,7 @@ import { siteUrl } from "@/lib/campaigns";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { passes, walletCampaigns, walletLinks } from "@/lib/db/schema";
+import { campaignWithoutArtwork } from "@/lib/wallet/campaign-columns";
 import type { LinkAction } from "@/lib/wallet/types";
 import { SMS_DISCLOSURE } from "@/lib/sms";
 import { FEATURED_ORDER } from "@/lib/wallet/featured";
@@ -33,7 +34,7 @@ export default async function CouponPage({ params }: { params: Promise<{ serial:
   if (!pass) notFound();
 
   const [campaign] = await db
-    .select()
+    .select(campaignWithoutArtwork)
     .from(walletCampaigns)
     .where(eq(walletCampaigns.id, pass.campaignId))
     .limit(1);

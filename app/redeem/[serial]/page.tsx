@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { and, eq, or, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { passes, walletCampaigns, walletStores } from "@/lib/db/schema";
+import { campaignWithoutArtwork } from "@/lib/wallet/campaign-columns";
 import RedeemForm from "./RedeemForm";
 
 export const runtime = "nodejs";
@@ -28,7 +29,7 @@ export default async function RedeemPage({
   if (!pass) notFound();
 
   const [campaign] = await db
-    .select()
+    .select(campaignWithoutArtwork)
     .from(walletCampaigns)
     .where(eq(walletCampaigns.id, pass.campaignId))
     .limit(1);
