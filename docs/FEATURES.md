@@ -66,6 +66,16 @@ Both ship inside the same pass; the phone picks. Apple caps front buttons at two
 - Wording & colours, and Buttons & links with the exact words Apple puts on each button
 - **Test on my phone** — QR for a real pass from the saved design; test passes never count
 - Save & publish applies to every new tap; passes already in a Wallet keep their old look
+- New campaigns pick their layout (poster or classic banner) on the new-campaign form
+
+**Poster sizes.** New passes draw the poster at Apple's own size, 358×448pt (1074×1344,
+with 716×896 and 358×448 made from it), and get their own poster logo (`primaryLogo`,
+at most 126×30pt, made from the uploaded logo; it can be switched off the poster while
+staying saved and on the banner). Passes designed earlier stay on the original 1125×1755
+image, byte for byte, until someone moves them: inside an update, **Move to the iOS 27
+size** scales the artwork down as one piece and centres it (nothing is stretched), and
+the live pass only changes when that update is pushed. A pass on the new size is roughly
+a third of the download. The guides on the new board come from Apple's published sizes.
 
 ### Front-of-pass buttons (iOS 27 poster only)
 

@@ -127,6 +127,8 @@ export const walletCampaignSchema = z.object({
   brand: z.string().trim().min(1).max(80),
   name: z.string().trim().min(1).max(120),
   venue: optionalText(160),
+  // The layout picked on the new-campaign form. Left out = the classic banner coupon.
+  passStyle: z.enum(["poster", "coupon"]).optional(),
   cardCount: z.coerce.number().int().min(0).max(5000).default(0),
   cardPrefix: z
     .string()
@@ -191,6 +193,8 @@ const artboard = z.object({ background: fill, layers: z.array(layer).max(60) });
 
 export const designSchema = z.object({
   version: z.literal(1),
+  // Absent on every design saved before the exact poster board: those are "legacy".
+  posterBoard: z.enum(["legacy", "exact"]).optional(),
   poster: artboard,
   banner: artboard,
   logoAssetId: z.string().max(60).nullable(),
@@ -223,6 +227,8 @@ export const designSaveSchema = z.object({
     labelColor: color,
     suppressHeaderDarkening: z.boolean(),
     showBarcode: z.boolean(),
+    // Defaulted, so a staged pass saved before this switch existed still reads (as on).
+    posterLogo: z.boolean().default(true),
   }),
   links: z
     .array(

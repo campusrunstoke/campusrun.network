@@ -373,6 +373,12 @@ async function ensureStagedPass(campaign: WalletCampaign, updateId: string): Pro
       stripPng: campaign.stripPng,
       logoPng: campaign.logoPng,
       iconPng: campaign.iconPng,
+      posterBoard: campaign.posterBoard,
+      artwork2xPng: campaign.artwork2xPng,
+      artwork1xPng: campaign.artwork1xPng,
+      primaryLogoPng: campaign.primaryLogoPng,
+      primaryLogo2xPng: campaign.primaryLogo2xPng,
+      primaryLogo1xPng: campaign.primaryLogo1xPng,
       baseFingerprint: liveFingerprint(campaign, links),
     })
     .onConflictDoNothing();
@@ -400,7 +406,14 @@ export async function saveStagedDesign(campaign: WalletCampaign, updateId: strin
   await bumpRevision(updateId);
 }
 
-export type StagedArtwork = Partial<Pick<WalletUpdatePass, "backgroundPng" | "stripPng" | "logoPng" | "iconPng">>;
+export type StagedArtwork = Partial<
+  Pick<
+    WalletUpdatePass,
+    | "backgroundPng" | "stripPng" | "logoPng" | "iconPng"
+    | "posterBoard" | "artwork2xPng" | "artwork1xPng"
+    | "primaryLogoPng" | "primaryLogo2xPng" | "primaryLogo1xPng"
+  >
+>;
 
 /** The designer's artwork export, aimed at an update's staged pass. */
 export async function saveStagedArtwork(campaign: WalletCampaign, updateId: string, artwork: StagedArtwork): Promise<void> {

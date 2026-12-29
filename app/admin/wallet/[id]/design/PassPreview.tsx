@@ -2,6 +2,7 @@
 
 import { featuredLinks, appleButtonLabel } from "@/lib/wallet/featured";
 import type { DesignSave } from "@/lib/validation";
+import { POSTER_BOARDS, type PosterBoard } from "@/lib/wallet/design";
 
 type Fields = DesignSave["fields"];
 type LinkRow = DesignSave["links"][number];
@@ -16,6 +17,7 @@ type LinkRow = DesignSave["links"][number];
  * instead of crowding when the sidebar is narrow.
  */
 export default function PassPreview({
+  posterBoard,
   posterUrl,
   bannerUrl,
   logoUrl,
@@ -25,6 +27,7 @@ export default function PassPreview({
   wide = false,
 }: {
   wide?: boolean;
+  posterBoard: PosterBoard;
   posterUrl: string | null;
   bannerUrl: string | null;
   logoUrl: string | null;
@@ -36,6 +39,11 @@ export default function PassPreview({
   const header = fields.hideHeaderText ? null : fields.headerText || brand;
   const front = featuredLinks(links.map((l) => ({ ...l, featuredType: l.featuredType === "auto" ? null : l.featuredType })));
   const sys = { fontFamily: "-apple-system, 'SF Pro Text', 'Helvetica Neue', sans-serif" };
+  const poster = POSTER_BOARDS[posterBoard];
+  // On the iOS 27 board the poster's logo can be switched off; the banner keeps it.
+  const posterLogoUrl = posterBoard === "exact" && !fields.posterLogo ? null : logoUrl;
+  // No logoText is ever set, so an iOS 27 poster with no logo (or the logo off) shows nothing there.
+  const posterShowsNoBrandText = posterBoard === "exact";
 
 
   return (
@@ -43,13 +51,17 @@ export default function PassPreview({
       {/* iOS 27 poster */}
       <div>
         <div className="mb-2 text-xs font-semibold text-ink">iOS 27 · poster</div>
-        <div className="@container relative mx-auto aspect-[1125/1755] w-full max-w-[300px] overflow-hidden rounded-[7cqw] shadow-[0_8px_30px_rgba(0,0,0,.25)]" style={{ background: fields.bgColor, color: fields.fgColor }}>
+        {/* The container is this wrapper, not the card: a container can't size itself in
+            its own units, so a radius in cqw on the card itself fell back to the browser
+            window's width and turned the card into a pill. 5cqw ≈ 15px on the 300px card. */}
+        <div className="@container mx-auto w-full max-w-[300px]">
+        <div className="relative w-full overflow-hidden rounded-[5cqw] shadow-[0_8px_30px_rgba(0,0,0,.25)]" style={{ aspectRatio: `${poster.w} / ${poster.h}`, background: fields.bgColor, color: fields.fgColor }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           {posterUrl && <img src={posterUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />}
           <div className="relative flex h-full flex-col p-[4.6cqw]">
             <div className="flex items-start justify-between gap-[3cqw]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              {logoUrl ? <img src={logoUrl} alt="" className="h-[11.5cqw] max-w-[60%] object-contain object-left" /> : <span className="text-[4.6cqw] font-bold">{brand}</span>}
+              {posterLogoUrl ? <img src={posterLogoUrl} alt="" className={posterBoard === "exact" ? "h-[8.4cqw] max-w-[35.2%] object-contain object-left" : "h-[11.5cqw] max-w-[60%] object-contain object-left"} /> : posterShowsNoBrandText ? <span /> : <span className="text-[4.6cqw] font-bold">{brand}</span>}
               {header && <span className="truncate text-[4.2cqw] font-semibold">{header}</span>}
             </div>
             <div className="mt-auto" style={{ textAlign: align }}>
@@ -62,6 +74,7 @@ export default function PassPreview({
               {fields.showBarcode && <div className="mx-auto mt-[4.6cqw] h-[21.5cqw] w-[21.5cqw] rounded bg-white" />}
             </div>
           </div>
+        </div>
         </div>
         <div className="mx-auto mt-2 max-w-[300px] space-y-1.5">
           {front.length === 0 ? (

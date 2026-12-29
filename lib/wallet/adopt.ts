@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { walletAssets, walletCampaigns, type WalletCampaign } from "@/lib/db/schema";
-import { ARTBOARDS, emptyDesign, newId, type Design } from "./design";
+import { boardSize, emptyDesign, isPosterBoard, newId, type Design } from "./design";
 
 const hex = (c: string | null) => {
   const m = c?.match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
@@ -19,7 +19,7 @@ const hex = (c: string | null) => {
  * the campaign row is not written — the staged designer saves them on the update instead.
  */
 export async function adoptExistingArtwork(
-  campaign: Pick<WalletCampaign, "id" | "bgColor" | "backgroundPng" | "stripPng" | "logoPng">,
+  campaign: Pick<WalletCampaign, "id" | "bgColor" | "backgroundPng" | "stripPng" | "logoPng" | "posterBoard">,
   { persist = true }: { persist?: boolean } = {},
 ): Promise<Design | null> {
   const slots = [
@@ -29,7 +29,9 @@ export async function adoptExistingArtwork(
   ] as const;
   if (!slots.some(([, data]) => data)) return null;
 
-  const design = emptyDesign(hex(campaign.bgColor));
+  // The layers are laid out for the size the poster image actually is.
+  const posterBoard = isPosterBoard(campaign.posterBoard) ? campaign.posterBoard : "legacy";
+  const design = emptyDesign(hex(campaign.bgColor), posterBoard);
   for (const [slot, data] of slots) {
     if (!data) continue;
     const [asset] = await db
@@ -39,7 +41,7 @@ export async function adoptExistingArtwork(
     if (slot === "logo") {
       design.logoAssetId = asset.id;
     } else {
-      const { w, h } = ARTBOARDS[slot];
+      const { w, h } = boardSize(slot, posterBoard);
       design[slot].layers.push({ id: newId(), type: "image", assetId: asset.id, x: 0, y: 0, w, h, opacity: 1, name: `Original ${slot}` });
     }
   }

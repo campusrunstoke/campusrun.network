@@ -14,11 +14,12 @@ export default function NewWalletCampaignForm({ initialBrand = "" }: { initialBr
   const [brand, setBrand] = useState(initialBrand);
   const [name, setName] = useState("");
   const [venue, setVenue] = useState("");
+  const [passStyle, setPassStyle] = useState<"poster" | "coupon">("poster");
   const [status, setStatus] = useState<"idle" | "submitting">("idle");
   const [error, setError] = useState<string | null>(null);
 
   function reset() {
-    setBrand(""); setName(""); setVenue(""); setError(null);
+    setBrand(""); setName(""); setVenue(""); setPassStyle("poster"); setError(null);
   }
 
   async function submit(e: React.FormEvent) {
@@ -33,6 +34,7 @@ export default function NewWalletCampaignForm({ initialBrand = "" }: { initialBr
         brand,
         name,
         venue,
+        passStyle,
         // Cards are minted later from the campaign page; the prefix is set there.
         cardPrefix: brand.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "campaign",
         cardCount: 0,
@@ -74,6 +76,32 @@ export default function NewWalletCampaignForm({ initialBrand = "" }: { initialBr
         <Field label="Event / place (optional)" value={venue} onChange={setVenue} placeholder="LMU — Oct 4" />
       </div>
 
+      <fieldset className="mt-4">
+        <legend className="mb-1.5 block text-xs font-medium text-muted">Pass layout</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {LAYOUTS.map((l) => (
+            <label
+              key={l.value}
+              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 ${passStyle === l.value ? "border-ink bg-fill" : "border-line bg-white hover:border-ink/30"}`}
+            >
+              <input
+                type="radio"
+                name="passStyle"
+                value={l.value}
+                checked={passStyle === l.value}
+                onChange={() => setPassStyle(l.value)}
+                className="mt-0.5 h-4 w-4 accent-[#003b5c]"
+              />
+              <span>
+                <span className="block text-sm font-semibold text-ink">{l.title}</span>
+                <span className="mt-0.5 block text-xs leading-relaxed text-muted">{l.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <p className="mt-1.5 text-[11px] text-muted">You can change this later in the pass designer.</p>
+      </fieldset>
+
       {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
 
       <div className="mt-4 flex gap-2">
@@ -95,6 +123,19 @@ export default function NewWalletCampaignForm({ initialBrand = "" }: { initialBr
     </form>
   );
 }
+
+const LAYOUTS = [
+  {
+    value: "poster",
+    title: "iOS 27 poster (recommended)",
+    hint: "Full-bleed artwork and up to two buttons under the pass. Older iPhones automatically get the banner version.",
+  },
+  {
+    value: "coupon",
+    title: "Classic banner",
+    hint: "The banner coupon on every iPhone. Links are on the back of the pass.",
+  },
+] as const;
 
 function Field({
   label, value, onChange, placeholder, required,

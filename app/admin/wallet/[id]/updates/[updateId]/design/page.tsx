@@ -72,7 +72,7 @@ export default async function StagedDesignPage({ params }: { params: Promise<{ i
   const design =
     source.design ??
     (await adoptExistingArtwork(
-      { id, bgColor: fields.bgColor, backgroundPng: source.backgroundPng, stripPng: source.stripPng, logoPng: source.logoPng },
+      { id, bgColor: fields.bgColor, backgroundPng: source.backgroundPng, stripPng: source.stripPng, logoPng: source.logoPng, posterBoard: source.posterBoard },
       { persist: false },
     ));
   const parsed = designSchema.safeParse(design);

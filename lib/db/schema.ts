@@ -329,6 +329,21 @@ export const walletCampaigns = pgTable(
     eventStartsAt: timestamp("event_starts_at", { withTimezone: true }),
     eventEndsAt: timestamp("event_ends_at", { withTimezone: true }),
     backgroundPng: text("background_png"), // full-bleed artwork for the poster style
+    // Which poster size the stored artwork is. "legacy" = the original 1125×1755 image.
+    // "exact" = Apple's own poster size: background_png is then the @3x image (1074×1344)
+    // and the two columns below hold the @2x and @1x renditions. Written together with
+    // the artwork, never on its own, so the flag always describes the images beside it.
+    posterBoard: text("poster_board").notNull().default("legacy"),
+    artwork2xPng: text("artwork_2x_png"), // 716×896, "exact" board only
+    artwork1xPng: text("artwork_1x_png"), // 358×448, "exact" board only
+    // The logo as a poster shows it (Apple's primaryLogo, at most 126×30pt), derived from
+    // the uploaded logo. Only ever put in a pass on the "exact" board.
+    primaryLogoPng: text("primary_logo_png"), // @3x
+    primaryLogo2xPng: text("primary_logo_2x_png"),
+    primaryLogo1xPng: text("primary_logo_1x_png"),
+    // Show the logo on the poster. Off keeps the uploaded logo saved (and on the
+    // older-iPhone banner) and leaves it off the poster.
+    posterLogo: boolean("poster_logo").notNull().default(true),
 
     offerLabel: text("offer_label"), // small caps above the big text, e.g. "COUPON"
     offerValue: text("offer_value"), // the big text, e.g. "$1 OFF"
@@ -576,6 +591,13 @@ export const walletUpdatePasses = pgTable("wallet_update_passes", {
   stripPng: text("strip_png"),
   logoPng: text("logo_png"),
   iconPng: text("icon_png"),
+  // The poster size these images are, and its extra renditions — as on wallet_campaigns.
+  posterBoard: text("poster_board").notNull().default("legacy"),
+  artwork2xPng: text("artwork_2x_png"),
+  artwork1xPng: text("artwork_1x_png"),
+  primaryLogoPng: text("primary_logo_png"),
+  primaryLogo2xPng: text("primary_logo_2x_png"),
+  primaryLogo1xPng: text("primary_logo_1x_png"),
   // What the live pass looked like when this copy was taken. If the live pass changes
   // afterwards, pushing this update would put the older version back — worth a warning.
   baseFingerprint: text("base_fingerprint"),

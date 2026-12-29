@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ARTWORK_COLUMN, ARTWORK_MAX_BYTES, ARTWORK_SLOTS, normalizeArtwork, type ArtworkSlot } from "@/lib/wallet/artwork";
+import { ARTWORK_COLUMN, ARTWORK_MAX_BYTES, ARTWORK_SLOTS, missingPrimaryLogo, normalizeArtwork, type ArtworkSlot } from "@/lib/wallet/artwork";
+import { isPosterBoard } from "@/lib/wallet/design";
 import { stagedFields } from "@/lib/wallet/staged";
 import { adminAndCampaign, updateErrorResponse, UUID } from "@/lib/wallet/update-http";
 import { saveStagedArtwork, stagedPassOf } from "@/lib/wallet/updates";
@@ -46,9 +47,14 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
   const staged = await stagedPassOf(g.updateId);
   const bgColor = (staged && stagedFields(staged)?.bgColor) || g.campaign.bgColor;
 
+  // `?board=exact`: the poster was drawn on the iOS 27 board. Allowed here on any pass —
+  // an update is where a legacy poster is moved over, and nothing is live until it's pushed.
+  const asked = req.nextUrl.searchParams.get("board");
   let columns;
   try {
-    columns = await normalizeArtwork(g.slot, body, bgColor);
+    columns = await normalizeArtwork(g.slot, body, bgColor, isPosterBoard(asked) ? asked : "legacy");
+    // A logo stored before posters had their own logo image gets one now.
+    if (columns.posterBoard === "exact") columns = { ...columns, ...(await missingPrimaryLogo(staged ?? g.campaign)) };
   } catch {
     return NextResponse.json({ ok: false, error: "couldn't read that image" }, { status: 422 });
   }
